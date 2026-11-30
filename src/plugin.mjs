@@ -1,0 +1,150 @@
+/*! Copyright (c) 2026 iinukami and contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
+ */
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { Archive } from './archive.mjs';
+import { Tables } from './table.mjs';
+import { createWhale } from './whale.mjs';
+
+const base = '/plugins/games/';
+async function body(req, limit) {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of req) {
+    const bytes = Buffer.from(chunk);
+    length += bytes.length;
+    if (length > limit) throw Error('内容超出容量，请缩短后重试');
+    chunks.push(bytes);
+  }
+  return Buffer.concat(chunks);
+}
+function send(res, code, value) {
+  res.statusCode = code;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(JSON.stringify(value));
+}
+function boolean(value) {
+  if (typeof value !== 'boolean') throw Error('感想设置需要开或关');
+  return value;
+}
+function jsonRoute(handler) {
+  return async (req, res, context) => {
+    try {
+      send(res, 200, await handler(req, new URL(req.url, 'http://localhost'), context));
+    } catch (error) {
+      if (!res.destroyed && !res.writableEnded) send(res, 400, { error: error.message || '请求失败' });
+    }
+  };
+}
+
+export async function transcribe(binding, req, sessionId, signal) {
+  if (!binding || binding.signal.aborted) throw Error('请先启用支持听觉的官方视听理解插件');
+  const mime = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+  if (!['audio/webm', 'audio/ogg', 'audio/mp4', 'audio/wav', 'audio/mpeg', 'audio/flac'].includes(mime)) {
+    throw Error('请选择视听插件支持的音频格式');
+  }
+  const bytes = await body(req, 8 * 1024 * 1024);
+  const options = { signal: AbortSignal.any([binding.signal, signal]) };
+  const { service } = binding;
+  const offer = await service.offerMedia({ sessionId, mime, base64: bytes.toString('base64') }, options);
+  const media = { sessionId, mediaRef: offer.mediaRef };
+  try {
+    const result = await service.understand({ ...media, visual: false, audio: ['speech'],
+      fromSeconds: 0, toSeconds: Math.min(30, offer.info?.durationSeconds || 30) }, options);
+    const speech = result.audio?.tasks?.find(task => task.task === 'speech' && task.status === 'completed');
+    if (!speech?.evidence?.text?.trim()) throw Error('未取得转写，请检查视听插件的语音后端或重新录音');
+    return { text: speech.evidence.text.trim() };
+  } finally {
+    if (!binding.signal.aborted) await service.release(media, { signal: binding.signal });
+  }
+}
+
+export async function apply(ctx) {
+  const archive = new Archive(fileURLToPath(new URL('../data/', import.meta.url)));
+  await archive.open();
+  const whale = createWhale(ctx);
+  const tables = new Tables(archive, whale, async (session, entry) => {
+    // Each host episode accepts 500 Unicode code points. Stable part IDs make retries
+    // safe if the process stops between writes. The archive keeps one verbatim reflection.
+    const chars = Array.from(entry.text);
+    const parts = Math.ceil(chars.length / 480);
+    for (let i = 0; i < parts; i++) {
+      const content = chars.slice(i * 480, (i + 1) * 480).join('');
+      await ctx.memory.recordExperience(session, { ...entry,
+        event_id: entry.event_id + '-' + (i + 1),
+        text: (parts > 1 ? '（' + (i + 1) + '/' + parts + '）' : '') + content });
+    }
+  }, ctx.signal);
+  ctx.provide('games', { registerGame: (info, adapter, signal) => tables.registerGame(info, adapter, signal) });
+  let hearing;
+  ctx.optional?.('vision', binding => {
+    const service = binding?.service;
+    hearing = service?.audiovisualApiVersion === '1.0.0' &&
+      ['offerMedia', 'understand', 'release'].every(name => typeof service[name] === 'function') ? binding : undefined;
+  });
+  for (const [path, file, mime] of [
+    ['table', 'index.html', 'text/html'], ['style.css', 'style.css', 'text/css'],
+    ['app.js', 'app.js', 'text/javascript'],
+  ]) {
+    const asset = await readFile(new URL('../web/' + file, import.meta.url));
+    ctx.web.page(base + path, (_req, res) => {
+      res.setHeader('Content-Type', mime + '; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.end(asset);
+    }, path === 'table' ? { title: '游戏桌', settings: true, navigation: true } : undefined);
+  }
+  const gameApi = jsonRoute(async (req, url) => {
+    const session = await ctx.sessions.current();
+    if (req.method === 'GET') {
+      if (url.searchParams.has('id')) return { match: await tables.replay(session, url.searchParams.get('id')) };
+      return { ...await tables.status(session), hearing: Boolean(hearing && !hearing.signal.aborted) };
+    }
+    if (req.method !== 'POST' || req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
+      throw Error('操作需要 JSON POST 请求');
+    }
+    const command = JSON.parse((await body(req, 24 * 1024)).toString('utf8'));
+    switch (command?.op) {
+      case 'start': {
+        const id = await tables.start(session, command.gameId, boolean(command.keepReflection));
+        tables.kick(session, id);
+        return { ok: true, id };
+      }
+      case 'settings':
+        await tables.serialize(() => archive.configure(boolean(command.keepReflection)));
+        break;
+      default: await tables.human(session, command);
+    }
+    return { ok: true };
+  });
+  ctx.web.page(base + 'api', gameApi);
+  ctx.web.api(base + 'api', gameApi);
+  ctx.web.api(base + 'hearing', jsonRoute(async (req, url, context) => {
+    if (req.method !== 'POST') throw Error('录音转写需要 POST');
+    const session = await ctx.sessions.current();
+    const match = await archive.read(session, url.searchParams.get('id'));
+    if (match.finished) throw Error('这一局已结束');
+    return transcribe(hearing, req, session, AbortSignal.any([ctx.signal, context.signal]));
+  }));
+  ctx.tools.registerTransient({
+    name: 'games_replay', danger: 'safe',
+    description: '查看与你当前会话关联的本地游戏记录。不传 id 可列出对局；传 id 与可选 round 查看该回合的棋盘、实际行动及桌聊。',
+    schema: { type: 'object', properties: { id: { type: 'string' }, round: { type: 'integer', minimum: 1 } },
+      additionalProperties: false },
+    async run(args, session) {
+      try {
+        if (!session.id) throw Error('缺少会话');
+        const history = archive.history(session.id);
+        if (!args?.id) return { content: { matches: history }, receipt: null };
+        const match = await archive.read(session.id, args.id);
+        const round = args.round ?? match.view.round;
+        if (!Number.isInteger(round) || round < 1 || round > match.view.rounds) throw Error('回合无效');
+        return { content: { id: match.id, title: match.title, startedAt: match.startedAt, round,
+          moves: match.moves.filter(move => move.round === round),
+          events: match.events.filter(event => event.round === round) }, receipt: null };
+      } catch (error) { return { content: { error: error.message }, receipt: null }; }
+    },
+  });
+}

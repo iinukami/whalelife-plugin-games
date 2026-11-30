@@ -1,0 +1,9 @@
+id: games
+name: 游戏平台
+version: 0.1.0
+apiVersion: "1.0.0"
+description: 和鲸鲸同桌游戏、聊天、回看本地对局。
+depends: [web, tools, sessions, memory]
+optionalDepends: [vision]
+console:
+  groupChildren: true

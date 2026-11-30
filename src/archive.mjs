@@ -1,0 +1,68 @@
+/*! Copyright (c) 2026 iinukami and contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
+ */
+import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+
+async function atomicWrite(file, value) {
+  const temporary = file + '.' + randomUUID() + '.tmp';
+  try {
+    await writeFile(temporary, JSON.stringify(value), { flag: 'wx', mode: 0o600 });
+    for (let attempt = 0; ; attempt++) {
+      try { await rename(temporary, file); break; }
+      catch (error) {
+        if (attempt >= 7 || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+        await delay(8 * (attempt + 1));
+      }
+    }
+  } finally {
+    await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
+  }
+}
+
+export class Archive {
+  constructor(path) {
+    this.path = path;
+    this.directory = join(path, 'matches');
+    this.entries = new Map();
+    this.settings = { keepReflection: false };
+  }
+  async open() {
+    await mkdir(this.directory, { recursive: true });
+    try {
+      this.settings = JSON.parse(await readFile(join(this.path, 'settings.json'), 'utf8'));
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    for (const file of await readdir(this.directory)) {
+      if (!/^[a-f0-9-]{36}\.json$/.test(file)) continue;
+      const match = JSON.parse(await readFile(join(this.directory, file), 'utf8'));
+      if (file !== match.id + '.json' || !match.sessionId || !match.view || !Array.isArray(match.events)) {
+        throw Error('对局存档格式不符，请备份并检查 ' + file);
+      }
+      this.index(match);
+    }
+  }
+  index(match) {
+    this.entries.set(match.id, { id: match.id, gameId: match.gameId, sessionId: match.sessionId,
+      title: match.title, startedAt: match.startedAt, finished: match.finished });
+  }
+  history(sessionId) {
+    return [...this.entries.values()].filter(item => item.sessionId === sessionId)
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+      .map(({ sessionId: _, ...item }) => item);
+  }
+  async read(sessionId, id) {
+    if (!id || this.entries.get(id)?.sessionId !== sessionId) throw Error('当前会话中找不到这盘游戏');
+    return JSON.parse(await readFile(join(this.directory, id + '.json'), 'utf8'));
+  }
+  async save(match) {
+    await atomicWrite(join(this.directory, match.id + '.json'), match);
+    this.index(match);
+  }
+  async configure(keepReflection) {
+    await atomicWrite(join(this.path, 'settings.json'), { keepReflection });
+    this.settings = { keepReflection };
+  }
+}

@@ -1,0 +1,132 @@
+/*! Copyright (c) 2026 iinukami and contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
+ */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createWhale } from '../src/whale.mjs';
+
+function match(label = '本桌私有标记') {
+  return { id: label + 'ID', sessionId: 'not-model-input', controlSecret: 'private control token',
+    view: { current: 1, title: label, actions: [{ id: 'buy', label: '买下书店' }] },
+    events: [{ seq: 1, seat: 0, text: label + '聊天' }] };
+}
+
+function fixture(run, { immediate = false } = {}) {
+  const controller = new AbortController();
+  let tool;
+  const calls = [];
+  const host = { signal: controller.signal, tools: { registerTransient(t) { tool = t; } }, sessions: {} };
+  host.sessions[immediate ? 'runTransient' : 'enqueueTransient'] = async input => {
+    calls.push(input);
+    const session = { id: input.sessionId, peer: input.sessionId, personaId: input.persona ?? 'whale', channel: 'plugin',
+      account: 'games', origin: { ...input.origin, plugin: 'games' }, transientContext: true };
+    return run(input, changes => tool.run({}, { ...session, ...changes }), session);
+  };
+  return { whale: createWhale(host), controller, calls, read: session => tool.run({}, session) };
+}
+
+test('only the transient tool sees the board; final and actions return to the game', async () => {
+  const table = match();
+  const f = fixture((input, read) => {
+    assert.doesNotMatch(JSON.stringify(input), /本桌私有标记|买下书店|private control token/);
+    assert.equal(input.permission, undefined, 'respect host persona permissions, including off');
+    assert.equal(input.beforeRun(), true);
+    table.events[0].text = 'mutated after enqueue';
+    const result = read();
+    assert.equal(result.receipt, null);
+    assert.equal(result.content.mode, 'turn');
+    assert.equal(result.content.view.title, '本桌私有标记');
+    assert.equal(result.content.events[0].text, '本桌私有标记聊天');
+    assert.doesNotMatch(JSON.stringify(result), /not-model-input|private control token/);
+    return '{"action":"buy","say":"我来试试。"}';
+  });
+  assert.deepEqual(await f.whale.decide({ sessionId: 's', match: table, mode: 'turn' }),
+    { action: 'buy', say: '我来试试。', personaId: 'whale' });
+});
+
+test('a no-tool model gets no board and cannot submit even a legal-looking action', async () => {
+  const f = fixture(input => { assert.doesNotMatch(JSON.stringify(input), /本桌私有标记/); return '{"action":"buy"}'; });
+  await assert.rejects(f.whale.decide({ sessionId: 's', match: match(), mode: 'turn' }), /未读取/);
+});
+
+test('wrong routing, missing isolation, wrong persona, expired and unrelated sessions have no read', async () => {
+  let route;
+  const table = { ...match(), personaId: 'pinned' };
+  const f = fixture((input, read, source) => {
+    route = source;
+    assert.equal(input.persona, 'pinned');
+    for (const wrong of [ { id: 'other' }, { peer: 'other' }, { account: 'other' }, { channel: 'web' },
+      { origin: { ...source.origin, plugin: 'other' } }, { origin: { ...source.origin, action: 'another call' } },
+      { personaId: 'not-pinned' }, { transientContext: false }, { signal: AbortSignal.abort() } ]) {
+      assert.deepEqual(read(wrong), { content: { available: false }, receipt: null });
+    }
+    assert.equal(read().content.mode, 'chat');
+    return '{}';
+  });
+  assert.deepEqual(await f.whale.decide({ sessionId: 's', match: table, mode: 'chat' }), { personaId: 'pinned' });
+  assert.deepEqual(f.read(route), { content: { available: false }, receipt: null });
+  assert.deepEqual(f.read(undefined), { content: { available: false }, receipt: null });
+});
+
+test('overlapping calls cannot read other pending tables, even in one host session', async () => {
+  const held = [];
+  const f = fixture((input, read) => new Promise(resolve => held.push({ input, read, resolve })));
+  const tasks = ['s', 's', 'other'].map((sessionId, i) => f.whale.decide({ sessionId, match: match('desk' + i), mode: 'chat' }));
+  assert.equal(new Set(held.map(call => call.input.origin.action)).size, 3);
+  for (const [index, entry] of held.entries()) {
+    assert.equal(entry.read().content.view.title, 'desk' + index);
+    entry.resolve('{}');
+  }
+  await Promise.all(tasks);
+});
+
+test('opted-in reflection is separate from table statements and has no mutators or durable writes', async () => {
+  const f = fixture((_input, read) => {
+    assert.equal(read().content.mode, 'reflection');
+    return '```json\n{"reflection":"我还记得你把码头留给了我。"}\n```';
+  }, { immediate: true });
+  assert.deepEqual(await f.whale.decide({ sessionId: 's', match: match(), mode: 'reflection' }),
+    { reflection: '我还记得你把码头留给了我。', personaId: 'whale' });
+});
+
+test('bad responses stay outside the game; errors do not quote model output', async () => {
+  const cases = [ ['turn', '本桌私有标记'], ['turn', '[]'], ['turn', '{"action":"unknown"}'], ['turn', '{}'],
+    ['turn', '{"action":"buy","say":false}'], ['chat', '{"action":"buy"}'], ['reflection', '{"reflection":" "}'],
+    ['reflection', '{"reflection":"x","save":true}'], ['chat', JSON.stringify({ say: '鲸'.repeat(2001) })] ];
+  for (const [mode, final] of cases) {
+    const f = fixture((_input, read) => { read(); return final; });
+    await assert.rejects(f.whale.decide({ sessionId: 's', match: match(), mode }), error => {
+      assert.doesNotMatch(error.message, /本桌私有标记/);
+      return true;
+    });
+  }
+});
+
+test('withdrawal and host stop revoke table access and discard a late model result', async () => {
+  for (const stopHost of [false, true]) {
+    let release, readPending;
+    const f = fixture((_input, read) => new Promise(resolve => { readPending = read; read(); release = resolve; }));
+    const own = new AbortController();
+    const pending = f.whale.decide({ sessionId: 's', match: match(), mode: 'turn', signal: own.signal });
+    (stopHost ? f.controller : own).abort(Error('stopped'));
+    assert.equal(f.calls[0].beforeRun(), false);
+    assert.equal(readPending().content.available, false);
+    release('{"action":"buy"}');
+    await assert.rejects(pending, /stopped/);
+  }
+});
+
+test('unavailable host and host failures never fall back to durable chat or bot decisions', async () => {
+  let ordinary = 0;
+  const whale = createWhale({ sessions: { run() { ordinary++; }, enqueue() { ordinary++; } }, tools: {} });
+  await assert.rejects(whale.decide({ sessionId: 's', match: match(), mode: 'turn' }), /缺少临时/);
+  assert.equal(ordinary, 0);
+  const f = fixture(() => { throw Error('host paused'); });
+  await assert.rejects(f.whale.decide({ sessionId: 's', match: match(), mode: 'turn' }), /host paused/);
+  for (const current of [0, 2]) {
+    const table = match(); table.view.current = current;
+    await assert.rejects(f.whale.decide({ sessionId: 's', match: table, mode: 'turn' }), /没有轮到/);
+  }
+  assert.equal(f.calls.length, 1);
+});

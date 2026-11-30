@@ -1,0 +1,77 @@
+<!doctype html>
+<!-- Copyright (c) 2026 iinukami and contributors.
+     SPDX-License-Identifier: AGPL-3.0-only
+     Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL. -->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>WhaleLife 游戏桌</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">⚄</span><span>WhaleLife <strong>游戏桌</strong></span></div>
+    <nav aria-label="游戏导航">
+      <button id="play-tab" class="nav-button" type="button" aria-current="page">游戏桌</button>
+      <button id="history-tab" class="nav-button" type="button">历史对局</button>
+    </nav>
+  </header>
+  <main id="main">
+    <div id="notice" role="status" hidden></div>
+    <div id="loading" role="status">正在打开游戏桌…</div>
+    <section id="lobby" aria-labelledby="lobby-title" hidden>
+      <div class="lobby-heading"><h1 id="lobby-title">游戏大厅</h1></div>
+      <div id="games"></div>
+      <label class="setting"><input id="keep-reflection" type="checkbox"><span><strong>带回游戏感想</strong><small>散桌后，让鲸鲸把自己的感想带回这次 WhaleLife 会话。对局记录会保存在本地。</small></span></label>
+    </section>
+    <section id="table" aria-labelledby="table-title" hidden>
+      <div class="table-heading"><div><p class="eyebrow">当前游戏</p><h1 id="table-title">游戏桌</h1></div><div class="round-label" id="round-label"></div></div>
+      <div class="table-layout">
+        <div class="board-column">
+          <details id="rules" class="rules" hidden>
+            <summary>玩法</summary>
+            <p id="rules-text"></p>
+          </details>
+          <div id="players" class="players" aria-label="玩家及资产"></div>
+          <div id="board" class="board" aria-label="游戏棋盘"></div>
+          <p id="tile-detail" class="tile-detail" aria-live="polite" hidden></p>
+          <section class="action-panel panel" aria-labelledby="action-heading">
+            <div class="panel-head"><h2 id="action-heading">本回合</h2><span id="action-status" role="status"></span></div>
+            <div id="actions" class="action-buttons"></div>
+            <div id="settlement"></div>
+          </section>
+        </div>
+        <aside class="chat panel" aria-labelledby="chat-title">
+          <div class="panel-head"><h2 id="chat-title">本桌聊天</h2><span class="muted" id="chat-players"></span></div>
+          <div id="chat-stream" class="chat-stream" aria-label="同桌消息"></div>
+          <form id="chat-form">
+            <label class="sr-only" for="chat-input">本桌公开消息</label>
+            <textarea id="chat-input" rows="2" maxlength="2000" placeholder="和同桌玩家聊聊…" required></textarea>
+            <div id="hearing" hidden>
+              <div class="hearing-actions">
+                <button id="mic" class="audio-button" type="button">录音</button>
+                <button id="audio-upload" class="audio-button" type="button">选音频</button>
+                <button id="audio-cancel" class="audio-button" type="button" hidden>取消</button>
+                <input id="audio-file" type="file" accept="audio/*" hidden>
+              </div>
+              <small id="audio-status" role="status"></small>
+            </div>
+            <div class="composer-bottom"><small>同桌玩家可见</small><button id="chat-send" class="primary compact" type="submit">发送</button></div>
+          </form>
+        </aside>
+      </div>
+    </section>
+    <section id="history-panel" aria-labelledby="history-title" hidden>
+      <div class="table-heading"><div><p class="eyebrow">本地记录</p><h1 id="history-title">历史对局</h1></div><button type="button" class="quiet" id="back-list" hidden>返回列表</button></div>
+      <div id="history-list-pane" class="panel archive">
+        <label for="history-filter">查找对局</label>
+        <input id="history-filter" type="search" placeholder="输入游戏名或日期，如 2026-12-01">
+        <div id="history-list"></div>
+      </div>
+      <article id="replay" class="panel archive" hidden></article>
+    </section>
+  </main>
+</body>
+</html>
