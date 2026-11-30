@@ -1,8 +1,10 @@
-# WhaleLife 游戏平台 · 鲸湾开店
+# WhaleLife 游戏平台
 
-本地四人游戏。打开 WhaleLife 的「游戏平台」，点子插件标签「鲸湾开店」进入棋盘。已有对局会直接打开，首次进入可选择开桌。「游戏平台 设置」里可以选游戏、调整感想设置和查看历史对局。你和鲸鲸各占一席，阿潮和小满由游戏自身控制。鲸鲸使用开桌时的 WhaleLife 会话和可用人格工具；需要配置能调用工具的对话模型，并允许安全工具。首次有效桌内任务固定鲸鲸的人格。
+打开 WhaleLife 的「游戏平台 设置」进入游戏大厅。大厅列出已启用的游戏，提供历史对局和感想设置。点游戏旁的入口会切到对应的子插件标签，有存档时可继续对局。
 
-## 玩一局
+## 玩一局《鲸湾开店》
+
+首款游戏是四人经营桌游。你和鲸鲸各占一席，阿潮和小满由游戏自身控制。鲸鲸使用开桌时的 WhaleLife 会话和可用人格工具，需要配置能调用工具的对话模型并允许安全工具。首次有效桌内任务固定鲸鲸的人格。
 
 每人有 120 贝币。选择桌上留下的骰子或这回合的新骰子，按点数行进，另一枚留给下家。空店可以购买或放弃，走到别人的店需付租金，经过码头收入 35 贝币。同街两店齐全时租金翻倍。付租最多付到手上现有的现金，四位玩家都能玩到结算。每人走完十回合，按现金加店铺买入价之和排名，同额并列。
 
@@ -27,4 +29,4 @@ npm test
 npm run build
 ```
 
-将 `WHALELIFE_HOST` 指向 WhaleLife 宿主源码目录后，可用 `node --test tests/host-smoke.mjs tests/retention-host.mjs` 运行完整隔离验收，模型由本地测试替身提供。设置 `WHALELIFE_GAME_PACKAGE=dist/games-0.1.1.wlpkg.gz` 可让整盘测试从构建包经宿主自身的安装器加载。父插件、子插件的通信协议见 [CONTRACT.md](CONTRACT.md)。
+将 `WHALELIFE_HOST` 指向 WhaleLife 宿主源码目录后，可用 `node --test tests/host-smoke.mjs tests/retention-host.mjs` 运行完整隔离验收，模型由本地测试替身提供。设置 `WHALELIFE_GAME_PACKAGE=dist/games-0.1.2.wlpkg.gz` 可让整盘测试从构建包经宿主自身的安装器加载。父插件、子插件的通信协议见 [CONTRACT.md](CONTRACT.md)。

@@ -73,6 +73,16 @@ export class Tables {
     if (!game || game.signal.aborted) throw Error('这款游戏未启用，启用子插件后可以继续');
     return game;
   }
+  catalog(sessionId) {
+    const history = this.archive.history(sessionId);
+    const latest = history[0];
+    return {
+      games: [...this.games.values()].map(({ id, title, category }) => ({ id, title, category })),
+      active: latest ? { id: latest.id, gameId: latest.gameId, finished: latest.finished } : null,
+      history,
+      settings: this.archive.settings,
+    };
+  }
   async status(sessionId) {
     const history = this.archive.history(sessionId);
     const match = history.length ? await this.archive.read(sessionId, history[0].id) : null;

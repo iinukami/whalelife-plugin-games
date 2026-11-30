@@ -6,6 +6,7 @@ const $ = (id) => document.getElementById(id);
 const apiUrl = new URL('/plugins/games/api', location.origin);
 const entry = document.documentElement.dataset.entry;
 const childGame = entry === 'game' ? document.documentElement.dataset.game : null;
+const linkedReplay = !childGame ? new URL(location.href).searchParams.get('replay') : null;
 const seatMarks = ['◆', '●', '▲', '■'];
 const panels = ['lobby', 'table', 'history-panel'];
 const renderers = new Map();
@@ -179,7 +180,7 @@ function showPanel(name) {
 
 function render() {
   if (!data) return;
-  const showTable = entry !== 'lobby' && data.active && atThisEntry(data.active);
+  const showTable = data.active && atThisEntry(data.active);
   const target = screen === 'history' ? 'history-panel' : showTable ? 'table' : 'lobby';
   showPanel(target);
   const key = JSON.stringify([target,data,mutation,pendingSetting,replayMatch?.id,replayMatch?.version]);
@@ -187,7 +188,7 @@ function render() {
   renderKey = key;
   if (target === 'history-panel') {
     $('history-list-pane').hidden = Boolean(replayMatch);
-    $('back-list').hidden = !replayMatch;
+    $('back-list').hidden = !replayMatch || linkedReplay !== null;
     $('replay').hidden = !replayMatch;
     if (replayMatch) renderReplay(replayMatch);
     else renderHistory();
@@ -201,7 +202,6 @@ function renderLobby() {
   const games = childGame ? data.games.filter(game => game.id === childGame) : data.games;
   $('global-setting').hidden = Boolean(childGame);
   $('lobby-title').textContent = childGame ? '游戏开桌' : '游戏大厅';
-  $('play-tab').textContent = entry === 'lobby' ? '游戏大厅' : '游戏桌';
   $('keep-reflection').checked = pendingSetting ?? Boolean(data.settings?.keepReflection);
   $('keep-reflection').disabled = mutation;
   if (!games.length) {
@@ -220,11 +220,7 @@ function renderLobby() {
       copy.append(facts);
     }
     const current = data.active;
-    if (entry === 'lobby') {
-      let label = '进入游戏';
-      if (current?.gameId === game.id) label = current.finished ? '查看结算' : '继续对局';
-      copy.append(gameLink(game.id,label));
-    } else if (childGame && current && current.gameId !== game.id && (!settled(current) || data.busy)) {
+    if (childGame && current && current.gameId !== game.id && (!settled(current) || data.busy)) {
       copy.append(el('p','occupied','当前桌已由《' + current.title + '》占用。完成对局及结算后可以开新桌。'),
         gameLink(current.gameId,current.finished ? '查看结算' : '继续对局'));
     } else {
@@ -616,5 +612,30 @@ async function poll() {
   }
   pollTimer = setTimeout(poll,2300);
 }
-document.addEventListener('visibilitychange',() => { if (!document.hidden) poll(); });
-poll();
+async function showLinkedReplay() {
+  screen = 'history';
+  $('play-tab').hidden = $('history-tab').hidden = true;
+  $('lobby-history').hidden = false;
+  $('loading').textContent = '正在读取对局记录…';
+  const url = new URL(apiUrl);
+  url.searchParams.set('id',linkedReplay);
+  try {
+    const {match,renderer} = await json(url);
+    data = {games:[{id:match.gameId,renderer}]};
+    replayMatch = match;
+    render();
+  } catch (error) {
+    $('loading').hidden = true;
+    notice(error.message);
+  }
+}
+
+if (entry === 'lobby') {
+  // A pre-0.1.2 lobby document can still reference this shared table script.
+  location.replace('/plugins/games/lobby' + location.hash);
+} else if (linkedReplay === null) {
+  document.addEventListener('visibilitychange',() => { if (!document.hidden) poll(); });
+  poll();
+} else {
+  void showLinkedReplay();
+}

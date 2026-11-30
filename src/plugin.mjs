@@ -93,7 +93,9 @@ export async function apply(ctx) {
       ['offerMedia', 'understand', 'release'].every(name => typeof service[name] === 'function') ? binding : undefined;
   });
   for (const [path, asset, mime] of [
-    ['lobby', template.replace('<html lang="zh-CN">', '<html lang="zh-CN" data-entry="lobby">'), 'text/html'],
+    ['lobby', await readFile(new URL('../web/lobby.html', import.meta.url)), 'text/html'],
+    ['lobby.js', await readFile(new URL('../web/lobby.js', import.meta.url)), 'text/javascript'],
+    ['lobby.css', await readFile(new URL('../web/lobby.css', import.meta.url)), 'text/css'],
     ['table', template, 'text/html'],
     ['style.css', await readFile(new URL('../web/style.css', import.meta.url)), 'text/css'],
     ['app.js', await readFile(new URL('../web/app.js', import.meta.url)), 'text/javascript'],
@@ -104,10 +106,14 @@ export async function apply(ctx) {
       res.end(asset);
     }, path === 'lobby' ? { title: '游戏大厅', settings: true, navigation: true } : undefined);
   }
+  ctx.web.page(base + 'catalog', jsonRoute(async () => tables.catalog(await ctx.sessions.current())));
   const gameApi = jsonRoute(async (req, url) => {
     const session = await ctx.sessions.current();
     if (req.method === 'GET') {
-      if (url.searchParams.has('id')) return { match: await tables.replay(session, url.searchParams.get('id')) };
+      if (url.searchParams.has('id')) {
+        const match = await tables.replay(session, url.searchParams.get('id'));
+        return { match, renderer: tables.games.get(match.gameId)?.renderer ?? null };
+      }
       return { ...await tables.status(session), hearing: Boolean(hearing && !hearing.signal.aborted) };
     }
     if (req.method !== 'POST' || req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {

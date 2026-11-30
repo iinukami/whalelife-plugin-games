@@ -1,4 +1,4 @@
-# 游戏平台接口 0.1.1
+# 游戏平台接口 0.1.2
 
 父插件 ID 为 `games`。子插件放在 `sub/<gameId>/`，在自己的 manifest 里声明 `depends: [games]`，拥有自己的启停生命周期。父插件通过宿主的公开服务接收子插件注册。
 
@@ -8,7 +8,9 @@ await ctx.get('games').registerGame({ id, title }, { newGame, view, act, bot }, 
 
 注册随子插件的 signal 失效。所有调用可异步返回，状态、公开盘面及行动参数均可 JSON 序列化。下列字段是第一版桌游适配契约。
 
-父插件的设置与导航入口是 `/plugins/games/lobby`。每款游戏在自己的宿主标签下注册可用页面，路径如 `/plugins/games/whale-bay/table`；在注册游戏后，可调用 `games.getTablePage(id)` 取得该游戏专用的桌面 HTML。进入标签时读取当前会话的对局。只有玩家明确点「开一桌」才创建新局。旧版 `/plugins/games/table` 直达链接继续可用。
+父插件的设置与导航入口是独立的 `/plugins/games/lobby`。大厅通过 `GET /plugins/games/catalog` 读取已启用游戏的名称、分类、当前会话的对局索引和感想设置。点击游戏进入它的宿主标签，点击一条历史记录才读取那一局的详细复盘。
+
+每款游戏在自己的宿主标签下注册可用页面，路径如 `/plugins/games/whale-bay/table`。注册游戏后，可调用 `games.getTablePage(id)` 取得该游戏专用的桌面 HTML。进入标签时读取当前会话的对局。只有玩家明确点「开一桌」才创建新局。旧版 `/plugins/games/table` 直达链接继续可用。
 
 游戏可在注册描述中提供 `renderer: '/plugins/games/<id>/board.js'`。子插件自行注册并提供该 ES 模块及同目录的 `board.css`，公开导出 `renderBoard({match, board, details})`、`renderPlayers({match, root})`、`renderRanking({match, root})`。父插件提供视图容器、合法动作、公共桌聊和复盘数据。格子、骰子、店铺、游戏内资产及排名的画法由游戏维护；历史记录在子插件离线时仍可通过公共事件查看。随包嵌入的游戏在自己的 `package-files.json` 内列出运行文件，并在自己的 manifest 维护游戏版本。
 

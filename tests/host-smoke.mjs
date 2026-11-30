@@ -127,6 +127,12 @@ test('isolated WhaleLife host plays a complete four-player game, reopens it and 
     const lobbyPath = '/plugins/games/lobby';
     const gamePath = '/plugins/games/whale-bay/table';
     const api = '/plugins/games/api';
+    const catalogPath = '/plugins/games/catalog';
+    const catalog = async () => {
+      const response = await request(catalogPath, undefined, lobbyPath);
+      assert.equal(response.status, 200);
+      return response.json();
+    };
     const boardAssets = [
       { file: 'board.js', path: '/plugins/games/whale-bay/board.js', mime: /javascript/u },
       { file: 'board.css', path: '/plugins/games/whale-bay/board.css', mime: /text\/css/u },
@@ -156,13 +162,18 @@ test('isolated WhaleLife host plays a complete four-player game, reopens it and 
       const html = await response.text();
       assert.ok(html.includes('data-entry="' + entry + '"'));
       if (entry === 'game') assert.ok(html.includes('data-game="whale-bay"'));
+      const isLobby = entry === 'lobby';
+      if (isLobby) {
+        assert.doesNotMatch(html, /\bid="(?:table|board|chat-form|actions)"|\/plugins\/games\/(?:app\.js|whale-bay\/)|鲸湾开店/u,
+          'the parent owns its document and never embeds a running table or a particular game');
+      }
       for (const [tag, attribute, expected, mime] of [
-        ['script', 'src', '/plugins/games/app.js', /javascript/u],
-        ['link', 'href', '/plugins/games/style.css', /text\/css/u],
+        ['script', 'src', isLobby ? lobbyPath + '.js' : '/plugins/games/app.js', /javascript/u],
+        ['link', 'href', isLobby ? lobbyPath + '.css' : '/plugins/games/style.css', /text\/css/u],
       ]) {
         const assets = [...html.matchAll(new RegExp('<' + tag + '\\b[^>]*\\b' + attribute + '="([^"]+)"', 'gu'))];
         const asset = assets.find(match => match[1] === expected);
-        assert.ok(asset, expected + ' must resolve from the nested game page as well as the lobby');
+        assert.ok(asset, expected + ' must load on ' + expectedPath);
         const served = await request(asset[1]);
         assert.equal(served.status, 200);
         assert.match(served.headers.get('content-type'), mime);
@@ -170,7 +181,8 @@ test('isolated WhaleLife host plays a complete four-player game, reopens it and 
       }
       return frame[1];
     };
-    for (const path of [lobbyPath, gamePath, ...boardAssets.map(asset => asset.path)]) {
+    for (const path of [lobbyPath, lobbyPath + '.js', lobbyPath + '.css', catalogPath, gamePath,
+      ...boardAssets.map(asset => asset.path)]) {
       assert.equal((await fetch(origin + path)).status, 401);
     }
     await openTab('games', lobbyPath, 'lobby');
@@ -199,13 +211,27 @@ test('isolated WhaleLife host plays a complete four-player game, reopens it and 
         await delay(35);
       }
     };
-    const lobby = await read();
-    assert.equal(lobby.hearing, false, 'the complete game remains available without an audio plugin');
-    assert.equal(lobby.games.find(g => g.id === 'whale-bay')?.renderer, boardAssets[0].path,
-      'the lobby advertises the active child renderer through its public registration');
+    const initialTable = await read();
+    assert.equal(initialTable.hearing, false, 'the complete game remains available without an audio plugin');
+    const bay = initialTable.games.find(g => g.id === 'whale-bay');
+    assert.equal(bay?.renderer, boardAssets[0].path, 'the game table receives the registered child renderer');
+    const listing = { id: bay.id, title: bay.title, category: bay.category };
+    assert.deepEqual(await catalog(), { games: [listing], active: null, history: [], settings: { keepReflection: false } });
+
+    const fixture = { id: 'other-game', title: '另一款测试游戏', category: '回合游戏' };
+    const controller = new AbortController();
+    const unusedAction = () => { throw Error('opening the catalog must not start a game'); };
+    try {
+      await app.runtime.services.get('games').value.registerGame(fixture,
+        { newGame: unusedAction, view: unusedAction, act: unusedAction, bot: unusedAction }, controller.signal);
+      assert.deepEqual((await catalog()).games.sort((a, b) => a.id.localeCompare(b.id)), [fixture, listing]);
+    } finally {
+      controller.abort();
+    }
     await app.runtime.action(child, 'stop');
     assert.equal(app.runtime.records.get('games').status, 'active');
-    await wait(snapshot => snapshot.games.every(g => g.id !== 'whale-bay'));
+    await wait(snapshot => snapshot.games.length === 0);
+    assert.deepEqual((await catalog()).games, []);
     const stopped = await hostStatus();
     assert.equal(stopped.pluginPages.some(page => page.owner === child), false);
     assert.doesNotMatch(renderOwner(stopped, child), /<iframe\b/u);
@@ -225,10 +251,16 @@ test('isolated WhaleLife host plays a complete four-player game, reopens it and 
       assert.ok(!Object.hasOwn(board, 'state'), 'the UI must never receive the deterministic dice cursor');
       if (!keepReflection) {
         // Start the match on the real host, select the other tab, switch back,
-        // then reload the game page. All pages read the same in-progress table.
+        // then reload the game page. Only the game page requests the live board.
         for (const [owner, path, entry] of [[child, gamePath, 'game'], ['games', lobbyPath, 'lobby'],
           [child, gamePath, 'game'], [child, gamePath, 'game']]) {
           const framePath = await openTab(owner, path, entry);
+          if (entry === 'lobby') {
+            const menu = await catalog();
+            assert.deepEqual(menu.active, { id: board.id, gameId: board.gameId, finished: false });
+            assert.equal(menu.history.filter(match => match.id === board.id).length, 1);
+            continue;
+          }
           const table = await read('', framePath);
           assert.equal(table.active.id, board.id);
           assert.equal(table.active.finished, false);
@@ -247,7 +279,12 @@ test('isolated WhaleLife host plays a complete four-player game, reopens it and 
         await post({ op: 'action', id: board.id, version: board.version, action: action.id });
       }
       const done = await wait(s => s.active.finished && !s.busy && (!keepReflection || s.active.reflection));
-      const replay = (await read('?id=' + board.id)).match;
+      const menu = await catalog();
+      assert.deepEqual(menu.active, { id: board.id, gameId: board.gameId, finished: true });
+      assert.ok(menu.history.some(item => item.id === board.id && item.finished));
+      assert.ok(!JSON.stringify(menu).includes(playerChat) && !JSON.stringify(menu).includes(whaleChat),
+        'the catalog contains only history summaries');
+      const replay = (await read('?id=' + board.id, lobbyPath)).match;
       assert.equal(replay.view.round, 10);
       assert.equal(replay.view.rankings.length, 4);
       assert.ok(done.history.some(item => item.id === board.id));

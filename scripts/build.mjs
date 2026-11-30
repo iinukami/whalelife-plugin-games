@@ -13,7 +13,7 @@ const version = JSON.parse(await readFile(new URL('package.json', root), 'utf8')
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const paths = ['index.ts', 'plugin.yaml', 'README.md', 'CONTRACT.md', 'LICENSE', 'LICENSE-ADDITIONAL',
   'NOTICE.md', 'THIRD_PARTY_NOTICES.md', 'src/archive.mjs', 'src/table.mjs', 'src/plugin.mjs', 'src/whale.mjs',
-  'web/index.html', 'web/style.css', 'web/app.js'];
+  'web/index.html', 'web/style.css', 'web/app.js', 'web/lobby.html', 'web/lobby.css', 'web/lobby.js'];
 const bundled = 'sub/whale-bay/';
 const childFiles = JSON.parse(await readFile(new URL(bundled + 'package-files.json', root), 'utf8'));
 for (const file of childFiles) {

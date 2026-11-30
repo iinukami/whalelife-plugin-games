@@ -1,0 +1,48 @@
+<!doctype html>
+<!-- Copyright (c) 2026 iinukami and contributors.
+     SPDX-License-Identifier: AGPL-3.0-only
+     Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL. -->
+<html lang="zh-CN" data-entry="lobby">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>游戏大厅 · WhaleLife</title>
+  <link rel="stylesheet" href="/plugins/games/lobby.css">
+  <script type="module" src="/plugins/games/lobby.js"></script>
+</head>
+<body>
+  <main>
+    <h1>游戏大厅</h1>
+    <nav aria-label="游戏平台">
+      <a href="#library" aria-current="page">游戏库</a>
+      <a href="#history">历史对局</a>
+      <a href="#settings">平台设置</a>
+    </nav>
+    <div id="load-error" class="notice" hidden>
+      <span role="status">暂时无法读取游戏大厅。</span>
+      <button id="retry" type="button">重试</button>
+    </div>
+    <p id="loading" role="status">正在读取游戏大厅…</p>
+    <section id="library-panel" aria-label="游戏库" hidden>
+      <p class="count" id="library-count"></p>
+      <ul id="games" class="entries"></ul>
+      <p class="empty" id="no-games" hidden>还没有启用的游戏。可以在插件管理中启用游戏子插件。</p>
+    </section>
+    <section id="history-panel" aria-label="历史对局" hidden>
+      <label class="search">
+        <span>查找对局</span>
+        <input type="search" id="history-filter" placeholder="游戏名或日期" autocomplete="off">
+      </label>
+      <ul id="matches" class="entries"></ul>
+      <p class="empty" id="no-matches" hidden></p>
+    </section>
+    <section id="settings-panel" aria-label="平台设置" hidden>
+      <label class="setting">
+        <span><strong>带回游戏感想</strong><small>开启后，从下一局起，鲸鲸会在游戏结束时把自己的感想带回当前 WhaleLife 会话。</small></span>
+        <input id="keep-reflection" type="checkbox" disabled>
+      </label>
+      <p id="setting-status" role="status"></p>
+    </section>
+  </main>
+</body>
+</html>
