@@ -55,7 +55,11 @@ export class Tables {
     }
     signal.throwIfAborted();
     if (this.games.has(info.id)) throw Error('游戏已经注册');
+    if (info.renderer !== undefined && info.renderer !== '/plugins/games/' + info.id + '/board.js') {
+      throw Error('棋盘模块须使用游戏子插件自己的公开路径');
+    }
     const game = { id: info.id, title: info.title, adapter, signal,
+      renderer: info.renderer,
       category: String(info.category || ''), description: String(info.description || ''),
       tags: Array.isArray(info.tags) ? info.tags.filter(tag => typeof tag === 'string') : [] };
     this.games.set(info.id, game);

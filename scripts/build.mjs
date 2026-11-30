@@ -13,13 +13,19 @@ const version = JSON.parse(await readFile(new URL('package.json', root), 'utf8')
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const paths = ['index.ts', 'plugin.yaml', 'README.md', 'CONTRACT.md', 'LICENSE', 'LICENSE-ADDITIONAL',
   'NOTICE.md', 'THIRD_PARTY_NOTICES.md', 'src/archive.mjs', 'src/table.mjs', 'src/plugin.mjs', 'src/whale.mjs',
-  'web/index.html', 'web/style.css', 'web/app.js', 'sub/whale-bay/index.ts', 'sub/whale-bay/plugin.yaml',
-  'sub/whale-bay/plugin.mjs', 'sub/whale-bay/engine.mjs'];
+  'web/index.html', 'web/style.css', 'web/app.js'];
+const bundled = 'sub/whale-bay/';
+const childFiles = JSON.parse(await readFile(new URL(bundled + 'package-files.json', root), 'utf8'));
+for (const file of childFiles) {
+  assert.ok(typeof file === 'string' && file.split('/').every(part =>
+    /^[a-z0-9][a-z0-9_.-]*$/i.test(part) && !['data', 'config', 'logs', 'tests', 'test', 'node_modules'].includes(part.toLowerCase())));
+  assert.ok(!paths.includes(bundled + file));
+  paths.push(bundled + file);
+}
+assert.ok(paths.includes(bundled + 'plugin.yaml') && paths.includes(bundled + 'index.ts'));
 const content = new Map();
 for (const path of paths) content.set(path, await readFile(new URL(path, root)));
-for (const path of ['plugin.yaml', 'sub/whale-bay/plugin.yaml']) {
-  assert.equal(/^version: ([^\s]+)$/m.exec(content.get(path).toString())?.[1], version);
-}
+assert.equal(/^version: ([^\s]+)$/m.exec(content.get('plugin.yaml').toString())?.[1], version);
 const inventory = [...content].map(([path, data]) => ({ path, sha256: hash(data) }));
 content.set('BUILD.json', Buffer.from(JSON.stringify({ version, files: inventory }, null, 2)));
 const files = [...content.keys()].sort().map(path => ({ path, size: content.get(path).length,

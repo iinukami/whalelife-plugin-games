@@ -1,7 +1,7 @@
 id: whale-bay
 name: 鲸湾开店
-version: 0.1.0
+version: 0.1.1
 description: 四位店主在鲸湾选骰子、开小店，经营十轮后按总资产结算。
 apiVersion: "1.0.0"
-depends: [games]
+depends: [games, web]
 sub: []

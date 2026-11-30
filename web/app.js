@@ -3,9 +3,12 @@
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
 const $ = (id) => document.getElementById(id);
-const apiUrl = new URL('./api', location.href);
+const apiUrl = new URL('/plugins/games/api', location.origin);
+const entry = document.documentElement.dataset.entry;
+const childGame = entry === 'game' ? document.documentElement.dataset.game : null;
 const seatMarks = ['◆', '●', '▲', '■'];
 const panels = ['lobby', 'table', 'history-panel'];
+const renderers = new Map();
 let data;
 let screen = 'play';
 let replayMatch = null;
@@ -15,7 +18,6 @@ let mutation = false;
 let pendingSetting = null;
 let refreshing = false;
 let renderKey = '';
-let selectedTile = null;
 let tableId = '';
 let pollTimer;
 let chatAttempt = null;
@@ -32,6 +34,68 @@ function button(label, className, action) {
   item.type = 'button';
   item.addEventListener('click', action);
   return item;
+}
+
+function gameLink(id,label) {
+  const link = el('a','start',label);
+  link.href = '/#plugin:' + encodeURIComponent('games/' + id);
+  link.target = '_top';
+  return link;
+}
+
+function atThisEntry(item) {
+  return !childGame || item?.gameId === childGame;
+}
+
+function rendererURL(game) {
+  if (typeof game?.renderer !== 'string') return null;
+  try {
+    const url = new URL(game.renderer,location.origin);
+    const directory = '/plugins/games/' + encodeURIComponent(game.id) + '/';
+    if (url.origin === location.origin && url.pathname.startsWith(directory) && url.pathname.endsWith('.js')) return url;
+  } catch { /* A missing presentation still leaves the public event record usable. */ }
+  return null;
+}
+
+function rendererFor(game) {
+  const url = rendererURL(game);
+  if (!url) return null;
+  const cached = renderers.get(url.href);
+  if (cached) return cached;
+  const style = document.createElement('link');
+  style.rel = 'stylesheet';
+  style.href = new URL('board.css',url).href;
+  const state = {module:null,loading:true,style};
+  renderers.set(url.href,state);
+  const styles = new Promise((resolve,reject) => { style.onload = resolve; style.onerror = reject; });
+  document.head.append(style);
+  Promise.all([import(url.href),styles]).then(([module]) => {
+    state.module = module;
+  }).catch(() => { style.remove(); }).finally(() => {
+    state.loading = false;
+    renderKey = '';
+    render();
+  });
+  return state;
+}
+
+function drawGame(match,method,containers) {
+  const game = data.games.find(item => item.id === match.gameId);
+  const renderer = rendererFor(game);
+  const root = containers.board || containers.root;
+  if (typeof renderer?.module?.[method] === 'function') {
+    try {
+      renderer.module[method]({match,...containers});
+      return;
+    } catch { /* An incompatible snapshot can still be reviewed through its event log. */ }
+  }
+  root.replaceChildren();
+  if (containers.details) containers.details.hidden = true;
+  if (method === 'renderBoard') {
+    root.append(el('p','empty',renderer?.loading ? '正在打开棋盘…' : '暂时无法显示棋盘，行动与桌聊仍可查看。'));
+  } else if (method === 'renderRanking') {
+    root.append(el('p','muted','对局已结束。'));
+  }
 }
 
 function dateText(value, mode = 'full') {
@@ -60,11 +124,18 @@ async function refresh() {
     const update = await json(apiUrl);
     if (serial !== requestNumber) return;
     if (!Array.isArray(update.games)) throw new Error(update.error || '游戏桌返回了无效数据');
-    if (replayMatch && !update.history.some(item => item.id === replayMatch.id)) {
+    if (replayMatch && !update.history.some(item => item.id === replayMatch.id && atThisEntry(item))) {
       replayMatch = null;
       ++replayRequest;
     }
     if (audioCapture && (!update.active || update.active.id !== audioCapture.id || !update.hearing)) cancelAudio();
+    const available = new Set(update.games.map(game => rendererURL(game)?.href));
+    for (const [url,state] of renderers) {
+      if (!available.has(url)) {
+        state.style.remove();
+        renderers.delete(url);
+      }
+    }
     data = update;
     render();
   } catch (error) {
@@ -108,7 +179,8 @@ function showPanel(name) {
 
 function render() {
   if (!data) return;
-  const target = screen === 'history' ? 'history-panel' : data.active ? 'table' : 'lobby';
+  const showTable = entry !== 'lobby' && data.active && atThisEntry(data.active);
+  const target = screen === 'history' ? 'history-panel' : showTable ? 'table' : 'lobby';
   showPanel(target);
   const key = JSON.stringify([target,data,mutation,pendingSetting,replayMatch?.id,replayMatch?.version]);
   if (key === renderKey) return;
@@ -126,13 +198,17 @@ function render() {
 function renderLobby() {
   const root = $('games');
   root.replaceChildren();
+  const games = childGame ? data.games.filter(game => game.id === childGame) : data.games;
+  $('global-setting').hidden = Boolean(childGame);
+  $('lobby-title').textContent = childGame ? '游戏开桌' : '游戏大厅';
+  $('play-tab').textContent = entry === 'lobby' ? '游戏大厅' : '游戏桌';
   $('keep-reflection').checked = pendingSetting ?? Boolean(data.settings?.keepReflection);
   $('keep-reflection').disabled = mutation;
-  if (!data.games.length) {
-    root.append(el('p','empty','还没有可用的游戏。请在插件管理中启用游戏子插件。'));
+  if (!games.length) {
+    root.append(el('p','empty',childGame ? '这款游戏暂时未启用。请在插件管理中查看其状态。' : '还没有可用的游戏。请在插件管理中启用游戏子插件。'));
     return;
   }
-  for (const game of data.games) {
+  for (const game of games) {
     const card = el('article','game-card');
     const copy = el('div','game-copy');
     if (game.category) copy.append(el('p','eyebrow',game.category));
@@ -143,15 +219,20 @@ function renderLobby() {
       for (const value of game.tags) facts.append(el('span','',value));
       copy.append(facts);
     }
-    const join = button('开一桌　→','start',() => send({op:'start',gameId:game.id,keepReflection:$('keep-reflection').checked}));
-    join.disabled = !canStart();
-    copy.append(join);
-    const graphic = el('div','game-art');
-    graphic.setAttribute('aria-hidden','true');
-    const art = el('div','harbor-seal');
-    art.append(el('span','orbit orbit-one'),el('span','orbit orbit-two'),el('span','beacon'),el('span','horizon'),el('span','sea sea-one'),el('span','sea sea-two'));
-    graphic.append(art);
-    card.append(copy,graphic);
+    const current = data.active;
+    if (entry === 'lobby') {
+      let label = '进入游戏';
+      if (current?.gameId === game.id) label = current.finished ? '查看结算' : '继续对局';
+      copy.append(gameLink(game.id,label));
+    } else if (childGame && current && current.gameId !== game.id && (!settled(current) || data.busy)) {
+      copy.append(el('p','occupied','当前桌已由《' + current.title + '》占用。完成对局及结算后可以开新桌。'),
+        gameLink(current.gameId,current.finished ? '查看结算' : '继续对局'));
+    } else {
+      const join = button('开一桌　→','start',() => send({op:'start',gameId:game.id,keepReflection:Boolean(data.settings?.keepReflection)}));
+      join.disabled = !canStart();
+      copy.append(join);
+    }
+    card.append(copy);
     root.append(card);
   }
 }
@@ -160,13 +241,12 @@ function playerName(match, seat) {
   return match.view?.players?.[seat]?.name || '系统';
 }
 
-function amount(view,value) {
-  return [String(value),view.presentation?.currency].filter(Boolean).join(' ');
+function settled(match) {
+  return match.finished && (!match.keepReflection || match.reflectionStatus === 'saved');
 }
 
 function canStart() {
-  const match = data.active;
-  return !mutation && !data.busy && (!match || (match.finished && (!match.keepReflection || match.reflectionStatus === 'saved')));
+  return !mutation && !data.busy && (!data.active || settled(data.active));
 }
 
 function token(seat, name) {
@@ -174,90 +254,6 @@ function token(seat, name) {
   item.title = name;
   item.setAttribute('aria-label',name);
   return item;
-}
-
-function renderPlayers(match) {
-  const cards = match.view.players.map((p, seat) => {
-    const current = !match.finished && seat === match.view.current;
-    const card = el('div','player-card seat-' + seat + (current ? ' current-player' : ''));
-    const name = el('div','player-name');
-    name.append(token(seat,p.name),el('strong','',p.name));
-    if (current) name.append(el('span','turn-lamp','行动中'));
-    const balance = el('div','balance','现金 ' + amount(match.view,p.cash));
-    const assetLabel = match.view.presentation?.assetLabel || '持有资产';
-    card.append(name,balance,el('div','property-value',assetLabel + ' ' + (p.assets || 0)));
-    return card;
-  });
-  $('players').replaceChildren(...cards);
-}
-
-const pipMap = [[],[4],[0,8],[0,4,8],[0,2,6,8],[0,2,4,6,8],[0,2,3,5,6,8]];
-function die(value, label) {
-  const wrap = el('div','die-wrap');
-  const die = el('div','die');
-  die.setAttribute('aria-label',label + ' ' + value + ' 点');
-  for (let i=0; i<9; i++) die.append(el('i',pipMap[value]?.includes(i) ? 'pip on' : 'pip'));
-  wrap.append(die,el('small','',label));
-  return wrap;
-}
-
-// Start at the lower left corner, then move clockwise around the board.
-function cellPosition(index) {
-  if (index < 5) return [5-index,1];
-  if (index < 9) return [1,index-3];
-  if (index < 13) return [index-7,5];
-  return [5,17-index];
-}
-
-function describeTile(match,index) {
-  const tile = match.view.board[index];
-  const info = [tile.name];
-  if (tile.district) info.push(tile.district);
-  if (Number.isInteger(tile.owner) && tile.owner >= 0) info.push('店主 ' + playerName(match,tile.owner));
-  else if (tile.price > 0) info.push('售价 ' + amount(match.view,tile.price));
-  if (tile.rent > 0) info.push('租金 ' + amount(match.view,tile.rent));
-  const here = match.view.players.filter(p => p.position === index).map(p => p.name);
-  if (here.length) info.push(here.join('、') + ' 在这里');
-  return info.join(' · ');
-}
-
-function renderBoard(match,board = $('board'),details = $('tile-detail')) {
-  const view = match.view;
-  const center = el('div','board-center');
-  center.append(el('span','center-anchor','⚓'),el('strong','board-name',match.title));
-  if (!match.finished && Array.isArray(view.dice)) {
-    const dice = el('div','dice-row');
-    for (const [index,value] of view.dice.entries()) dice.append(die(value,index ? '本回合新骰' : '桌上留骰'));
-    center.append(dice);
-  } else center.append(el('span','board-end','对局结束'));
-  const children = [center];
-  view.board.forEach((tile,i) => {
-    const text = describeTile(match,i);
-    const owned = Number.isInteger(tile.owner) && tile.owner >= 0;
-    const node = button('','tile' + (owned ? ' owned seat-' + tile.owner : '') + (i === 0 ? ' origin' : ''),() => {
-      if (board.id === 'board') selectedTile = i;
-      details.textContent = describeTile(match,i);
-      details.hidden = false;
-    });
-    const [row,col] = cellPosition(i);
-    node.style.gridRow = String(row);
-    node.style.gridColumn = String(col);
-    node.title = text;
-    node.setAttribute('aria-label',text);
-    const top = el('span','tile-top');
-    top.append(el('span','tile-no',String(i+1).padStart(2,'0')));
-    if (owned) top.append(el('span','owner-mark',seatMarks[tile.owner]));
-    node.append(top,el('span','tile-name',tile.name));
-    const occupants = el('span','occupants');
-    view.players.forEach((p,seat) => { if (p.position === i) occupants.append(token(seat,p.name)); });
-    node.append(occupants);
-    children.push(node);
-  });
-  board.replaceChildren(...children);
-  if (board.id === 'board' && selectedTile != null && view.board[selectedTile]) {
-    details.textContent = describeTile(match,selectedTile);
-    details.hidden = false;
-  } else details.hidden = true;
 }
 
 function chatRow(match,event) {
@@ -288,20 +284,13 @@ function renderSettlement(match) {
   const result = $('settlement');
   result.replaceChildren();
   if (!match.finished) return;
-  const ranking = el('ol','ranking');
-  const places = match.view.rankings || [];
-  let rank = 0;
-  for (const [index, place] of places.entries()) {
-    if (!index || place.total !== places[index - 1].total) rank = index + 1;
-    const line = el('li','');
-    line.value = rank;
-    line.append(token(place.seat,playerName(match,place.seat)),el('span','',playerName(match,place.seat)),el('strong','',amount(match.view,place.total)));
-    ranking.append(line);
-  }
-  result.append(ranking);
+  const outcome = el('div');
+  drawGame(match,'renderRanking',{root:outcome});
+  result.append(outcome);
   if (match.reflection) result.append(el('h3','','鲸鲸的感想'),el('p','reflection',match.reflection));
   else if (match.keepReflection) result.append(el('p','muted',data.busy ? '鲸鲸正在写感想…' : '感想尚未写回。'));
-  if (data.games.length) {
+  const games = data.games.filter(game => !childGame || game.id === childGame);
+  if (games.length) {
     const nextSetting = el('label','next-setting');
     const keep = el('input');
     keep.type = 'checkbox';
@@ -309,11 +298,11 @@ function renderSettlement(match) {
     keep.disabled = mutation;
     keep.addEventListener('change',() => send({op:'settings',keepReflection:keep.checked}));
     nextSetting.append(keep,document.createTextNode('下一局带回游戏感想'));
-    result.append(nextSetting);
+    if (!childGame) result.append(nextSetting);
     const choices = el('div','action-buttons');
-    for (const game of data.games) {
-      const label = data.games.length === 1 && game.id === match.gameId ? '再开一桌' : '开桌 · ' + game.title;
-      const restart = button(label,'primary',() => send({op:'start',gameId:game.id,keepReflection:keep.checked}));
+    for (const game of games) {
+      const label = games.length === 1 && game.id === match.gameId ? '再开一桌' : '开桌 · ' + game.title;
+      const restart = button(label,'primary',() => send({op:'start',gameId:game.id,keepReflection:Boolean(data.settings?.keepReflection)}));
       restart.disabled = !canStart();
       choices.append(restart);
     }
@@ -325,7 +314,6 @@ function renderTable(match) {
   if (match.id !== tableId) {
     tableId = match.id;
     chatAttempt = null;
-    selectedTile = null;
     $('rules').open = false;
     $('chat-input').value = '';
     $('chat-stream').replaceChildren();
@@ -334,11 +322,11 @@ function renderTable(match) {
   $('rules').hidden = !match.view.rules;
   $('rules-text').textContent = match.view.rules || '';
   $('round-label').textContent = match.finished ? '已结算' : '第 ' + match.view.round + ' / ' + match.view.rounds + ' 回合';
-  renderPlayers(match);
-  renderBoard(match);
+  drawGame(match,'renderPlayers',{root:$('players')});
+  drawGame(match,'renderBoard',{board:$('board'),details:$('board-detail')});
   renderChat(match);
   const mine = match.view.current === 0;
-  $('action-heading').textContent = match.finished ? '最终排名' : mine ? '轮到你了' : playerName(match,match.view.current) + ' 的回合';
+  $('action-heading').textContent = match.finished ? '对局结算' : mine ? '轮到你了' : playerName(match,match.view.current) + ' 的回合';
   $('action-status').textContent = match.finished ? '' : mine ? '选择你的行动' : data.error ? '行动暂停' : '等待行动…';
   const actions = $('actions');
   actions.replaceChildren();
@@ -369,7 +357,7 @@ async function openReplay(id) {
     url.searchParams.set('id',id);
     const result = await json(url);
     if (serial !== replayRequest || screen !== 'history') return;
-    if (!result.match || !data.history.some(item => item.id === id)) throw new Error('没有找到这盘游戏的记录');
+    if (!result.match || !atThisEntry(result.match) || !data.history.some(item => item.id === id && atThisEntry(item))) throw new Error('没有找到这盘游戏的记录');
     replayMatch = result.match;
     render();
   } catch (error) {
@@ -379,7 +367,7 @@ async function openReplay(id) {
 
 function renderHistory() {
   const filter = $('history-filter').value.trim().toLowerCase();
-  const records = data.history.filter(item => (item.title + ' ' + dateText(item.startedAt)).toLowerCase().includes(filter));
+  const records = data.history.filter(item => atThisEntry(item) && (item.title + ' ' + dateText(item.startedAt)).toLowerCase().includes(filter));
   const list = $('history-list');
   list.replaceChildren();
   for (const record of records) {
@@ -399,9 +387,10 @@ function renderReplay(match) {
   root.replaceChildren();
   root.append(el('h2','',match.title),el('p','muted',dateText(match.startedAt) + ' · ' + (match.finished ? '已结算' : '进行中')));
   if (match.reflection) root.append(el('h3','','鲸鲸的感想'),el('p','reflection',match.reflection));
-  if (match.finished && match.view.rankings?.length) {
-    const scores = match.view.rankings.map(score => playerName(match,score.seat) + ' ' + amount(match.view,score.total));
-    root.append(el('p','summary','最终资产　' + scores.join('　/　')));
+  if (match.finished) {
+    const outcome = el('div');
+    drawGame(match,'renderRanking',{root:outcome});
+    root.append(outcome);
   }
   const filter = el('label','filter-label','筛选回合 ');
   const select = el('select','');
@@ -413,8 +402,8 @@ function renderReplay(match) {
   const snapshotSelect = el('select');
   const snapshotLabel = el('label','filter-label','查看当时的棋盘 ');
   snapshotLabel.append(snapshotSelect);
-  const snapshotBoard = el('div','board replay-board');
-  const snapshotDetail = el('p','tile-detail');
+  const snapshotBoard = el('div','replay-board');
+  const snapshotDetail = el('p','board-detail');
   const timeline = el('div','timeline');
   function filterEvents() {
     const events = match.events.filter(e => !select.value || String(e.round) === select.value);
@@ -434,7 +423,7 @@ function renderReplay(match) {
     function showMove() {
       const move = moves[Number(snapshotSelect.value)];
       for (const row of timeline.children) row.classList.toggle('selected-event',Boolean(move && row.dataset.seq === String(move.seq)));
-      if (move) renderBoard({...match,view:move.view,finished:move.view.finished},snapshotBoard,snapshotDetail);
+      if (move) drawGame({...match,view:move.view,finished:move.view.finished},'renderBoard',{board:snapshotBoard,details:snapshotDetail});
       else snapshotDetail.hidden = true;
     }
     snapshotSelect.onchange = showMove;
@@ -553,7 +542,7 @@ async function transcribe(blob,capture) {
     const wav = await speechWave(blob,Boolean(capture.recorder));
     if (capture !== audioCapture) return;
     audioStatus('正在通过听觉插件转写…');
-    const url = new URL('./hearing',location.href);
+    const url = new URL('/plugins/games/hearing',location.origin);
     url.searchParams.set('id',capture.id);
     const reply = await json(url,{method:'POST',body:wav,headers:{'Content-Type':'audio/wav'},signal:capture.controller.signal});
     if (capture !== audioCapture || capture.id !== tableId) return;

@@ -7,8 +7,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>WhaleLife 游戏桌</title>
-  <link rel="stylesheet" href="./style.css">
-  <script type="module" src="./app.js"></script>
+  <link rel="stylesheet" href="/plugins/games/style.css">
+  <script type="module" src="/plugins/games/app.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -24,7 +24,7 @@
     <section id="lobby" aria-labelledby="lobby-title" hidden>
       <div class="lobby-heading"><h1 id="lobby-title">游戏大厅</h1></div>
       <div id="games"></div>
-      <label class="setting"><input id="keep-reflection" type="checkbox"><span><strong>带回游戏感想</strong><small>散桌后，让鲸鲸把自己的感想带回这次 WhaleLife 会话。对局记录会保存在本地。</small></span></label>
+      <label id="global-setting" class="setting"><input id="keep-reflection" type="checkbox"><span><strong>带回游戏感想</strong><small>散桌后，让鲸鲸把自己的感想带回这次 WhaleLife 会话。对局记录会保存在本地。</small></span></label>
     </section>
     <section id="table" aria-labelledby="table-title" hidden>
       <div class="table-heading"><div><p class="eyebrow">当前游戏</p><h1 id="table-title">游戏桌</h1></div><div class="round-label" id="round-label"></div></div>
@@ -34,9 +34,9 @@
             <summary>玩法</summary>
             <p id="rules-text"></p>
           </details>
-          <div id="players" class="players" aria-label="玩家及资产"></div>
-          <div id="board" class="board" aria-label="游戏棋盘"></div>
-          <p id="tile-detail" class="tile-detail" aria-live="polite" hidden></p>
+          <div id="players" aria-label="玩家"></div>
+          <div id="board" aria-label="游戏棋盘"></div>
+          <p id="board-detail" class="board-detail" aria-live="polite" hidden></p>
           <section class="action-panel panel" aria-labelledby="action-heading">
             <div class="panel-head"><h2 id="action-heading">本回合</h2><span id="action-status" role="status"></span></div>
             <div id="actions" class="action-buttons"></div>

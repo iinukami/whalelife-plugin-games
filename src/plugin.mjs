@@ -65,6 +65,7 @@ export async function transcribe(binding, req, sessionId, signal) {
 export async function apply(ctx) {
   const archive = new Archive(fileURLToPath(new URL('../data/', import.meta.url)));
   await archive.open();
+  const template = await readFile(new URL('../web/index.html', import.meta.url), 'utf8');
   const whale = createWhale(ctx);
   const tables = new Tables(archive, whale, async (session, entry) => {
     // Each host episode accepts 500 Unicode code points. Stable part IDs make retries
@@ -78,23 +79,30 @@ export async function apply(ctx) {
         text: (parts > 1 ? '（' + (i + 1) + '/' + parts + '）' : '') + content });
     }
   }, ctx.signal);
-  ctx.provide('games', { registerGame: (info, adapter, signal) => tables.registerGame(info, adapter, signal) });
+  ctx.provide('games', {
+    registerGame: (info, adapter, signal) => tables.registerGame(info, adapter, signal),
+    getTablePage(id) {
+      const game = tables.game(id);
+      return template.replace('<html lang="zh-CN">', '<html lang="zh-CN" data-entry="game" data-game="' + game.id + '">');
+    },
+  });
   let hearing;
   ctx.optional?.('vision', binding => {
     const service = binding?.service;
     hearing = service?.audiovisualApiVersion === '1.0.0' &&
       ['offerMedia', 'understand', 'release'].every(name => typeof service[name] === 'function') ? binding : undefined;
   });
-  for (const [path, file, mime] of [
-    ['table', 'index.html', 'text/html'], ['style.css', 'style.css', 'text/css'],
-    ['app.js', 'app.js', 'text/javascript'],
+  for (const [path, asset, mime] of [
+    ['lobby', template.replace('<html lang="zh-CN">', '<html lang="zh-CN" data-entry="lobby">'), 'text/html'],
+    ['table', template, 'text/html'],
+    ['style.css', await readFile(new URL('../web/style.css', import.meta.url)), 'text/css'],
+    ['app.js', await readFile(new URL('../web/app.js', import.meta.url)), 'text/javascript'],
   ]) {
-    const asset = await readFile(new URL('../web/' + file, import.meta.url));
     ctx.web.page(base + path, (_req, res) => {
       res.setHeader('Content-Type', mime + '; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache');
       res.end(asset);
-    }, path === 'table' ? { title: '游戏桌', settings: true, navigation: true } : undefined);
+    }, path === 'lobby' ? { title: '游戏大厅', settings: true, navigation: true } : undefined);
   }
   const gameApi = jsonRoute(async (req, url) => {
     const session = await ctx.sessions.current();

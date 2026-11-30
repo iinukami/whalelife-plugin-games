@@ -1,0 +1,49 @@
+/*! Copyright (c) 2026 iinukami and contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
+ */
+.whale-bay-view .players { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; margin-bottom:10px }
+.whale-bay-view .seat-0 { --seat:#a8492e; --tint:#f6dfcd }.whale-bay-view .seat-1 { --seat:#276b78; --tint:#d5e9e5 }
+.whale-bay-view .seat-2 { --seat:#836322; --tint:#f5e7bb }.whale-bay-view .seat-3 { --seat:#715580; --tint:#eadfef }
+.whale-bay-view .player-card { padding:9px 8px; background:var(--paper); border:1px solid var(--line); border-top:3px solid var(--seat); border-radius:8px }
+.whale-bay-view .current-player { background:var(--tint); box-shadow:0 0 0 1px var(--seat) inset }
+.whale-bay-view .player-name { display:flex; align-items:center; gap:3px; flex-wrap:wrap; font-size:clamp(.7rem,1.4vw,.94rem); line-height:1.3 }
+.whale-bay-view .turn-lamp { font-size:.62rem; color:var(--seat); font-weight:700; white-space:nowrap }
+.whale-bay-view .balance { margin:.3rem 0 0 1.1rem; font-size:.75rem; color:var(--muted) }
+.whale-bay-view .property-value { margin:.13rem 0 0 1.1rem; color:var(--muted); font-size:.68rem }
+.whale-bay-view .token { display:inline-flex; align-items:center; justify-content:center; color:var(--seat); font-weight:900; line-height:1; font-size:1em }
+.whale-bay-view .board { display:grid; width:100%; aspect-ratio:1.13; grid-template:repeat(5,minmax(0,1fr))/repeat(5,minmax(0,1fr)); gap:clamp(2px,.62vw,6px); padding:clamp(5px,1.15vw,12px); background:#2c5350; border:2px solid #244940; border-radius:15px; box-shadow:0 4px 0 #183931,0 8px 14px #23453118 }
+.whale-bay-view .tile { display:flex; flex-direction:column; align-items:stretch; justify-content:space-between; gap:1px; position:relative; overflow:hidden; min-width:0; min-height:0; padding:clamp(3px,.7vw,8px); border:0; border-radius:5px; background:#f5e8c7; color:#263e38; text-align:left }
+.whale-bay-view .tile:nth-child(3n+1) { background:#e6e9cd }.whale-bay-view .tile:nth-child(3n+2) { background:#f6e1c5 }
+.whale-bay-view .tile.origin { background:#f3c878 }.whale-bay-view .tile.owned { box-shadow:inset 0 -4px var(--seat); background:var(--tint) }
+.whale-bay-view .tile:focus-visible { z-index:1 }.whale-bay-view .tile:hover { filter:brightness(1.04) }
+.whale-bay-view .tile-top { display:flex; justify-content:space-between; align-items:center; min-height:.7rem }
+.whale-bay-view .tile-no, .whale-bay-view .owner-mark { font-size:clamp(.57rem,1.1vw,.75rem); font-weight:700; color:#586657; line-height:1 }
+.whale-bay-view .owner-mark { color:var(--seat) }
+.whale-bay-view .tile-name { display:block; font-size:clamp(.7rem,1.45vw,1.12rem); line-height:1.18; font-weight:750; overflow-wrap:anywhere }
+.whale-bay-view .occupants { display:flex; align-items:end; flex-wrap:nowrap; gap:1px; min-height:clamp(9px,1.4vw,16px) }
+.whale-bay-view .occupants .token { border:1px solid currentColor; background:var(--paper); border-radius:50%; width:clamp(9px,1.55vw,18px); height:clamp(9px,1.55vw,18px); font-size:clamp(6px,.85vw,10px) }
+.whale-bay-view .board-center { grid-area:2/2/5/5; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:clamp(3px,1vw,12px); overflow:hidden; border:1px solid #a9b79577; border-radius:7px; color:#fdf1ce; background:repeating-radial-gradient(ellipse at -20% 140%,transparent 0 22px,#bbd1a51b 23px 24px,transparent 25px 37px),#245451 }
+.whale-bay-view .center-anchor { font-family:"Segoe UI Symbol",sans-serif; color:#f5d19a; line-height:1; font-size:clamp(.95rem,3.5vw,2.7rem) }
+.whale-bay-view .board-name { font-size:clamp(1.12rem,3.4vw,2.8rem); letter-spacing:.08em; line-height:1.15 }
+.whale-bay-view .board-end { font-size:.8rem; color:#d1e1c4 }
+.whale-bay-view .dice-row { display:flex; gap:clamp(8px,2.3vw,27px); margin-top:clamp(1px,.8vw,8px) }
+.whale-bay-view .die-wrap { display:flex; flex-direction:column; align-items:center; gap:.25rem }
+.whale-bay-view .die { display:grid; grid-template:repeat(3,1fr)/repeat(3,1fr); gap:2px; padding:clamp(3px,.65vw,7px); width:clamp(25px,5vw,56px); aspect-ratio:1; background:#ffedcf; border-radius:17%; box-shadow:0 2px 0 #baa679 }
+.whale-bay-view .die-wrap:nth-child(2) .die { background:#f3c981 }.whale-bay-view .pip { border-radius:50% }.whale-bay-view .pip.on { background:#3d4537 }
+.whale-bay-view .die-wrap small { font-size:clamp(.53rem,1.1vw,.75rem); color:#dce7cf }
+.whale-bay-view .ranking { list-style:decimal; padding-left:1.65rem }.whale-bay-view .ranking li { padding:.3rem 0; color:var(--muted) }.whale-bay-view .ranking li>span { margin-right:.55rem }.whale-bay-view .ranking strong { color:var(--ink) }
+
+@media(max-width:760px) {
+  .whale-bay-view .player-card { padding:5px }.whale-bay-view .balance, .whale-bay-view .property-value { margin-left:0 }.whale-bay-view .turn-lamp { display:none }
+}
+@media(max-width:620px) {
+  .whale-bay-view .board { aspect-ratio:1.08 }.whale-bay-view .tile-name { font-size:clamp(.7rem,3.1vw,1rem) }.whale-bay-view .player-name { font-size:.78rem }
+  .whale-bay-view .balance { font-size:.63rem; white-space:nowrap }
+  .whale-bay-view .center-anchor { font-size:1.7rem }.whale-bay-view .board-name { font-size:1.55rem }.whale-bay-view .die { width:clamp(26px,7vw,40px) }
+  .whale-bay-view .board-center { gap:5px }
+}
+@media(max-width:350px) {
+  .whale-bay-view .player-name { font-size:.7rem }.whale-bay-view .balance { font-size:.65rem }.whale-bay-view .center-anchor { display:none }
+  .whale-bay-view .board { aspect-ratio:1 }.whale-bay-view .occupants .token { width:8px;height:8px;font-size:6px }
+}

@@ -1,0 +1,8 @@
+[
+  "index.ts",
+  "plugin.yaml",
+  "plugin.mjs",
+  "engine.mjs",
+  "web/board.js",
+  "web/board.css"
+]

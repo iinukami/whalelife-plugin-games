@@ -22,7 +22,8 @@ async function installProgram(target) {
   // The test instance receives only program sources, never the user's local
   // archives, configuration, installed plugins or instance credentials.
   for (const name of ['index.ts', 'plugin.yaml', 'src', 'web', 'sub/whale-bay/index.ts',
-    'sub/whale-bay/plugin.yaml', 'sub/whale-bay/plugin.mjs', 'sub/whale-bay/engine.mjs']) {
+    'sub/whale-bay/plugin.yaml', 'sub/whale-bay/plugin.mjs', 'sub/whale-bay/engine.mjs',
+    'sub/whale-bay/web/board.js', 'sub/whale-bay/web/board.css']) {
     const installed = join(target, name);
     await mkdir(dirname(installed), { recursive: true });
     await cp(join(project, name), installed, { recursive: true });
@@ -68,6 +69,7 @@ test('isolated WhaleLife host plays a complete four-player game, reopens it and 
     assert.ok(process.env.WHALELIFE_HOST, 'WHALELIFE_HOST must point to the host source checkout');
     const host = pathToFileURL(resolve(process.env.WHALELIFE_HOST, 'core', 'index.ts'));
     const { boot } = await import(host.href);
+    const { extensionPage, pluginKey } = await import(new URL('ui/extensions.js', host));
     await mkdir(scratch, { recursive: true });
     assert.equal(resolve(await realpath(scratch)), scratch);
     const root = await mkdtemp(join(scratch, 'whale-game-host-'));
@@ -117,18 +119,67 @@ test('isolated WhaleLife host plays a complete four-player game, reopens it and 
     const login = await fetch(origin + '/api/login', { method: 'POST', body: '{}' });
     assert.equal(login.status, 200);
     const cookie = login.headers.get('set-cookie').split(';')[0];
-    const request = (path, body) => fetch(origin + path, {
-      headers: { Cookie: cookie, 'Content-Type': 'application/json', Origin: origin },
+    const request = (path, body, pagePath) => fetch(origin + path, {
+      headers: { Cookie: cookie, 'Content-Type': 'application/json', Origin: origin,
+        ...(pagePath ? { Referer: origin + pagePath } : {}) },
       method: body ? 'POST' : 'GET', ...(body ? { body: JSON.stringify(body) } : {}),
     });
-    const status = await (await request('/api/status')).json();
-    const page = status.pluginPages.find(p => p.owner === 'games' && p.navigation);
-    assert.ok(page);
-    assert.equal((await fetch(origin + page.path)).status, 401);
-    assert.match(await (await request(page.path)).text(), /游戏桌/);
-    const api = new URL('./api', origin + page.path).pathname;
-    const read = async (query = '') => {
-      const response = await request(api + query);
+    const lobbyPath = '/plugins/games/lobby';
+    const gamePath = '/plugins/games/whale-bay/table';
+    const api = '/plugins/games/api';
+    const boardAssets = [
+      { file: 'board.js', path: '/plugins/games/whale-bay/board.js', mime: /javascript/u },
+      { file: 'board.css', path: '/plugins/games/whale-bay/board.css', mime: /text\/css/u },
+    ];
+    const checkBoardAssets = async () => {
+      for (const asset of boardAssets) {
+        const response = await request(asset.path);
+        assert.equal(response.status, 200, asset.path);
+        assert.match(response.headers.get('content-type'), asset.mime);
+        const expected = await readFile(join(root, 'plugins/games/sub/whale-bay/web', asset.file));
+        assert.ok(expected.length > 0);
+        assert.deepEqual(Buffer.from(await response.arrayBuffer()), expected, asset.path);
+      }
+    };
+    const hostStatus = async () => (await request('/api/status')).json();
+    const renderOwner = (status, id) => extensionPage({ state: { status, page: pluginKey(id) } }).render();
+    const openTab = async (id, expectedPath, entry) => {
+      const status = await hostStatus();
+      const settings = status.pluginPages.filter(page => page.owner === id && page.settings && page.navigation);
+      assert.deepEqual(settings.map(page => page.path), [expectedPath]);
+      const workspace = renderOwner(status, id);
+      assert.ok(workspace.includes('data-runtime-id="' + id + '"'));
+      const frame = workspace.match(/<iframe\b[^>]*\bsrc="([^"]+)"/u);
+      assert.equal(frame?.[1], expectedPath, id + ' must open its own default page inside the host console');
+      const response = await request(frame[1]);
+      assert.equal(response.status, 200);
+      const html = await response.text();
+      assert.ok(html.includes('data-entry="' + entry + '"'));
+      if (entry === 'game') assert.ok(html.includes('data-game="whale-bay"'));
+      for (const [tag, attribute, expected, mime] of [
+        ['script', 'src', '/plugins/games/app.js', /javascript/u],
+        ['link', 'href', '/plugins/games/style.css', /text\/css/u],
+      ]) {
+        const assets = [...html.matchAll(new RegExp('<' + tag + '\\b[^>]*\\b' + attribute + '="([^"]+)"', 'gu'))];
+        const asset = assets.find(match => match[1] === expected);
+        assert.ok(asset, expected + ' must resolve from the nested game page as well as the lobby');
+        const served = await request(asset[1]);
+        assert.equal(served.status, 200);
+        assert.match(served.headers.get('content-type'), mime);
+        assert.ok((await served.text()).length > 0);
+      }
+      return frame[1];
+    };
+    for (const path of [lobbyPath, gamePath, ...boardAssets.map(asset => asset.path)]) {
+      assert.equal((await fetch(origin + path)).status, 401);
+    }
+    await openTab('games', lobbyPath, 'lobby');
+    await openTab(child, gamePath, 'game');
+    await checkBoardAssets();
+    const legacy = await request('/plugins/games/table');
+    assert.equal(legacy.status, 200);
+    const read = async (query = '', pagePath) => {
+      const response = await request(api + query, undefined, pagePath);
       assert.equal(response.status, 200);
       return response.json();
     };
@@ -150,12 +201,21 @@ test('isolated WhaleLife host plays a complete four-player game, reopens it and 
     };
     const lobby = await read();
     assert.equal(lobby.hearing, false, 'the complete game remains available without an audio plugin');
-    assert.ok(lobby.games.some(g => g.id === 'whale-bay'));
+    assert.equal(lobby.games.find(g => g.id === 'whale-bay')?.renderer, boardAssets[0].path,
+      'the lobby advertises the active child renderer through its public registration');
     await app.runtime.action(child, 'stop');
     assert.equal(app.runtime.records.get('games').status, 'active');
     await wait(snapshot => snapshot.games.every(g => g.id !== 'whale-bay'));
+    const stopped = await hostStatus();
+    assert.equal(stopped.pluginPages.some(page => page.owner === child), false);
+    assert.doesNotMatch(renderOwner(stopped, child), /<iframe\b/u);
+    assert.equal((await request(gamePath)).status, 404);
+    for (const asset of boardAssets) assert.equal((await request(asset.path)).status, 404, asset.path);
+    await openTab('games', lobbyPath, 'lobby');
     await app.runtime.action(child, 'start');
     await wait(snapshot => snapshot.games.some(g => g.id === 'whale-bay'));
+    await openTab(child, gamePath, 'game');
+    await checkBoardAssets();
 
     const play = async keepReflection => {
       await post({ op: 'start', gameId: 'whale-bay', keepReflection });
@@ -163,6 +223,20 @@ test('isolated WhaleLife host plays a complete four-player game, reopens it and 
       assert.equal(board.view.players.length, 4);
       assert.equal(board.view.board.length, 16);
       assert.ok(!Object.hasOwn(board, 'state'), 'the UI must never receive the deterministic dice cursor');
+      if (!keepReflection) {
+        // Start the match on the real host, select the other tab, switch back,
+        // then reload the game page. All pages read the same in-progress table.
+        for (const [owner, path, entry] of [[child, gamePath, 'game'], ['games', lobbyPath, 'lobby'],
+          [child, gamePath, 'game'], [child, gamePath, 'game']]) {
+          const framePath = await openTab(owner, path, entry);
+          const table = await read('', framePath);
+          assert.equal(table.active.id, board.id);
+          assert.equal(table.active.finished, false);
+          assert.equal(table.active.version, board.version);
+          assert.deepEqual(table.active.view, board.view);
+          assert.equal(table.history.filter(match => match.id === board.id).length, 1);
+        }
+      }
       await post({ op: 'chat', id: board.id, text: playerChat });
       await wait(s => !s.busy && s.active.events.some(e => e.text?.includes(whaleChat)));
       for (let turns = 0; !board.finished; turns++) {
