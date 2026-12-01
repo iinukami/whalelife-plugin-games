@@ -6,9 +6,18 @@ import { randomInt } from 'node:crypto';
 
 const rounds = 10;
 const rules = '每回合从两枚骰子选一枚向前走，未选的留给下家。经过码头领35贝币。空店可买可放弃，对手的店收租，同街两家归同一人时租金翻倍。每人十回合，最终按现金加店铺买入价排名。';
+const soloRules = '每回合从两枚骰子选一枚向前走，未选的留给自己下回合使用。经过码头领35贝币。空店可买可放弃，十回合后结算现金加店铺买入价。';
 const openingCash = 120;
 const harborIncome = 35;
 const dieRange = 0x100000000;
+const botNames = ['阿潮', '小满', '阿屿', '小汐', '海盐', '阿舟', '小岚', '阿帆'];
+export const maxBots = botNames.length;
+const originalSeatRoles = ['human', 'whale', 'bot', 'bot'];
+
+function seatRole(player, seat) {
+  // Original four-seat saves predate the role field.
+  return player.role ?? originalSeatRoles[seat];
+}
 
 function shop(name, district, price, rent) {
   return { kind: 'shop', name, district, price, rent };
@@ -40,12 +49,26 @@ function roll(state) {
   return 1 + Math.floor(state.seed / dieRange * 6);
 }
 
-export function newGame(seed = randomInt(dieRange)) {
+export function newGame(settings = {}, seed) {
+  if (typeof settings === 'number') {
+    seed = settings;
+    settings = {};
+  }
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw Error('无效的开桌设置。');
+  const { inviteWhale = true, botCount = inviteWhale ? 2 : 0 } = settings;
+  if (typeof inviteWhale !== 'boolean') throw Error('请选择是否邀请鲸鲸。');
+  if (!Number.isInteger(botCount) || botCount < 0 || botCount > maxBots) {
+    throw Error('内置玩家数量须为 0 至 ' + maxBots + ' 的整数。');
+  }
+  if (seed === undefined) seed = randomInt(dieRange);
   if (!Number.isInteger(seed) || seed < 0 || seed >= dieRange) throw Error('无效的起局种子。');
+  const seats = [{ name: '你', role: 'human' }];
+  if (inviteWhale) seats.push({ name: '鲸鲸', role: 'whale' });
+  for (const name of botNames.slice(0, botCount)) seats.push({ name, role: 'bot' });
   const state = {
     version: 1, seed, round: 1, current: 0, phase: 'move', dice: [],
     owners: Array(map.length).fill(null),
-    players: ['你', '鲸鲸', '阿潮', '小满'].map(name => ({ name, cash: openingCash, position: 0 })),
+    players: seats.map(seat => ({ ...seat, cash: openingCash, position: 0 })),
   };
   state.dice = [roll(state), roll(state)];
   return state;
@@ -83,8 +106,10 @@ function options(state) {
   const indices = state.dice[0] === state.dice[1] ? [0] : [0, 1];
   return indices.map(die => {
     const move = moveOption(state, die);
-    return { id: 'move:' + die, label: '走 ' + move.steps + ' 格到' +
-      map[move.position].name + '，留下 ' + move.remaining + ' 点', ...move };
+    let label = '走 ' + move.steps + ' 格到' + map[move.position].name;
+    if (state.players.length > 1) label += '，留下 ' + move.remaining + ' 点';
+    else if (state.round < rounds) label += '，给自己下回合留下 ' + move.remaining + ' 点';
+    return { id: 'move:' + die, label, ...move };
   });
 }
 
@@ -97,12 +122,13 @@ export function view(state) {
   });
   const players = state.players.map((player, seat) => {
     const assets = board.reduce((sum, space) => sum + (space.owner === seat ? space.price : 0), 0);
-    return { ...player, assets, total: player.cash + assets };
+    return { ...player, role: seatRole(player, seat), assets, total: player.cash + assets };
   });
   const rankings = players.map(({ total }, seat) => ({ seat, total })).sort((a, b) => b.total - a.total);
   return { board, players, current: state.current, round: state.round, rounds,
     finished: state.phase === 'finished', phase: state.phase, dice: [...state.dice],
-    actions: options(state), rankings, rules, harborIncome, presentation: { currency: '贝币', assetLabel: '店产' } };
+    actions: options(state), rankings, rules: players.length === 1 ? soloRules : rules,
+    harborIncome, presentation: { currency: '贝币', assetLabel: '店产' } };
 }
 
 function finishTurn(state) {
@@ -141,7 +167,7 @@ export function act(previous, actionId) {
   const space = map[choice.position];
   player.position = choice.position;
   state.remainingDie = choice.remaining;
-  events.push(player.name + '走 ' + choice.steps + ' 格到' + space.name + '，留下 ' + choice.remaining + ' 点。');
+  events.push(player.name + choice.label + '。');
   if (choice.income) {
     player.cash += choice.income;
     events.push(player.name + '经过鲸湾码头，领到 ' + choice.income + ' 贝币。');
@@ -166,10 +192,11 @@ export function act(previous, actionId) {
 }
 
 export function bot(state) {
-  if (state.current < 2 || state.phase === 'finished') throw Error('现在不是内置玩家的回合。');
   const player = state.players[state.current];
-  // 小满会保留下一次房租，阿潮更愿意先占铺；两人只看桌面可见的信息。
-  const reserve = state.current === 3 ? 15 : 0;
+  if (state.phase === 'finished' || seatRole(player, state.current) !== 'bot') throw Error('现在不是内置玩家的回合。');
+  // 阿潮先占铺，小满留足下次房租。新增的店主交替沿用这两种风格。
+  const botsBefore = state.players.slice(0, state.current).filter((p, seat) => seatRole(p, seat) === 'bot').length;
+  const reserve = botsBefore % 2 === 0 ? 0 : 15;
   if (state.phase === 'purchase') {
     const cost = map[player.position].price;
     return player.cash - cost >= reserve || hasNeighbor(state, player.position, state.current) ? 'buy' : 'pass';

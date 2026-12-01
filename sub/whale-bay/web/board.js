@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
+const roleNames = {human:'玩家',whale:'鲸鲸',bot:'机器人'};
 const seatMarks = ['◆','●','▲','■'];
 const selections = new WeakMap();
 const wheelGuards = new WeakSet();
@@ -24,14 +25,18 @@ function playerName(match, seat) {
   return match.view?.players?.[seat]?.name || '系统';
 }
 
+function seatLabel(seat,name) {
+  return (seat + 1) + ' 号 ' + name;
+}
+
 function amount(view,value) {
   return [String(value),view.presentation?.currency].filter(Boolean).join(' ');
 }
 
 function token(seat, name) {
-  const item = el('span','token seat-' + seat,seatMarks[seat] ?? '•');
-  item.title = name;
-  item.setAttribute('aria-label',name);
+  const item = el('span','token seat-' + seat + (seatMarks[seat] ? ' symbol' : ''),seatMarks[seat] ?? seat + 1);
+  item.title = seatLabel(seat,name);
+  item.setAttribute('aria-label',item.title);
   return item;
 }
 
@@ -42,11 +47,18 @@ function mount(root,content) {
 }
 
 export function renderPlayers({match,root}) {
+  const previous = root.querySelector('.players');
+  const sameMatch = previous && previous.dataset.match === match.id;
+  const scrollTop = sameMatch ? previous.scrollTop : 0;
+  const focused = previous && previous === document.activeElement;
   const cards = match.view.players.map((p, seat) => {
     const current = !match.finished && seat === match.view.current;
     const card = el('div','player-card seat-' + seat + (current ? ' current-player' : ''));
+    if (current) card.setAttribute('aria-current','true');
     const name = el('div','player-name');
     name.append(token(seat,p.name),el('strong','',p.name));
+    const role = roleNames[p.role];
+    if (role && role !== p.name) name.append(el('small','seat-role',role));
     if (current) name.append(el('span','turn-lamp','行动中'));
     const balance = el('div','balance','现金 ' + amount(match.view,p.cash));
     const assetLabel = match.view.presentation?.assetLabel || '持有资产';
@@ -54,8 +66,26 @@ export function renderPlayers({match,root}) {
     return card;
   });
   const list = el('div','players');
+  list.style.setProperty('--seat-count',String(Math.min(cards.length,4)));
+  list.dataset.match = match.id;
+  const current = match.finished ? -1 : match.view.current;
+  list.dataset.current = String(current);
+  if (cards.length > 4) list.classList.add('many-players');
   list.append(...cards);
   mount(root,list);
+  if (list.scrollHeight > list.clientHeight) {
+    list.tabIndex = 0;
+    list.setAttribute('aria-label','玩家席位，共 ' + cards.length + ' 人');
+    list.setAttribute('role','region');
+    list.scrollTop = scrollTop;
+    if (cards[current] && (!sameMatch || previous.dataset.current !== list.dataset.current)) {
+      const bounds = list.getBoundingClientRect();
+      const card = cards[current].getBoundingClientRect();
+      if (card.top < bounds.top) list.scrollTop += card.top - bounds.top;
+      else if (card.bottom > bounds.bottom) list.scrollTop += card.bottom - bounds.bottom;
+    }
+    if (focused) list.focus({preventScroll:true});
+  }
 }
 
 const pipMap = [[],[4],[0,8],[0,4,8],[0,2,6,8],[0,2,4,6,8],[0,2,3,5,6,8]];
@@ -99,8 +129,10 @@ function guardTableWheel(board) {
     if (event.ctrlKey || event.metaKey || event.shiftKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
     const page = document.scrollingElement;
     if (!page || page.scrollHeight > page.clientHeight + 1 || !board.querySelector('.whale-bay-view')) return;
-    const pane = event.target.closest('.chat-stream, textarea, .rules[open] p');
-    if (pane && (event.deltaY < 0 ? pane.scrollTop > 0 : pane.scrollTop + pane.clientHeight < pane.scrollHeight - 1)) return;
+    for (let pane = event.target; pane instanceof Element; pane = pane.parentElement) {
+      if (pane.scrollHeight <= pane.clientHeight + 1 || !['auto','scroll','overlay'].includes(getComputedStyle(pane).overflowY)) continue;
+      if (event.deltaY < 0 ? pane.scrollTop > 0 : pane.scrollTop + pane.clientHeight < pane.scrollHeight - 1) return;
+    }
     event.preventDefault();
   },{passive:false});
 }
@@ -113,15 +145,19 @@ function cellPosition(index) {
   return [5,17-index];
 }
 
-function describeTile(match,index) {
+function seatsOnTile(players,index) {
+  return players.flatMap((p,seat) => p.position === index ? [seat] : []);
+}
+
+function describeTile(match,index,seats = seatsOnTile(match.view.players,index)) {
   const tile = match.view.board[index];
   const info = [tile.name];
   if (tile.district) info.push(tile.district);
-  if (Number.isInteger(tile.owner) && tile.owner >= 0) info.push('店主 ' + playerName(match,tile.owner));
+  if (Number.isInteger(tile.owner) && tile.owner >= 0) info.push('店主 ' + seatLabel(tile.owner,playerName(match,tile.owner)));
   else if (tile.price > 0) info.push('售价 ' + amount(match.view,tile.price));
   if (tile.rent > 0) info.push('租金 ' + amount(match.view,tile.rent));
-  const here = match.view.players.filter(p => p.position === index).map(p => p.name);
-  if (here.length) info.push(here.join('、') + ' 在这里');
+  const here = seats.map(seat => seatLabel(seat,playerName(match,seat)));
+  if (here.length) info.push('在此 ' + here.length + ' 人：' + here.join('、'));
   return info.join(' · ');
 }
 
@@ -133,6 +169,7 @@ export function renderBoard({match,board,details}) {
     const dice = el('div','dice-row');
     for (const [index,value] of view.dice.entries()) dice.append(die(value,index ? '本回合新骰' : '桌上留骰'));
     center.append(dice);
+    if (view.players.length === 1 && view.round < view.rounds) center.append(el('small','dice-note','未选的骰子留给自己下回合'));
   } else center.append(el('span','board-end','对局结束'));
   const liveTable = board.id === 'board';
   if (liveTable) {
@@ -142,11 +179,12 @@ export function renderBoard({match,board,details}) {
   }
   const children = [center];
   view.board.forEach((tile,i) => {
-    const text = describeTile(match,i);
+    const seats = seatsOnTile(view.players,i);
+    const text = describeTile(match,i,seats);
     const owned = Number.isInteger(tile.owner) && tile.owner >= 0;
     const node = button('','tile' + (owned ? ' owned seat-' + tile.owner : '') + (i === 0 ? ' origin' : ''),() => {
       selections.set(board,{id:match.id,index:i});
-      details.textContent = describeTile(match,i);
+      details.textContent = text;
       details.hidden = false;
     });
     const [row,col] = cellPosition(i);
@@ -156,10 +194,15 @@ export function renderBoard({match,board,details}) {
     node.setAttribute('aria-label',text);
     const top = el('span','tile-top');
     top.append(el('span','tile-no',String(i+1).padStart(2,'0')));
-    if (owned) top.append(el('span','owner-mark',seatMarks[tile.owner]));
+    if (owned) top.append(el('span','owner-mark',seatMarks[tile.owner] ?? '店' + (tile.owner + 1)));
     node.append(top,el('span','tile-name',tile.name));
     const occupants = el('span','occupants');
-    view.players.forEach((p,seat) => { if (p.position === i) occupants.append(token(seat,p.name)); });
+    const crowded = seats.length > 4;
+    for (const seat of crowded ? seats.slice(0,2) : seats) occupants.append(token(seat,playerName(match,seat)));
+    if (seats.length > 2) {
+      occupants.classList.add('grouped');
+      occupants.append(el('small',crowded ? 'occupant-count' : 'occupant-count compact-count',seats.length + '人'));
+    }
     node.append(occupants);
     children.push(node);
   });

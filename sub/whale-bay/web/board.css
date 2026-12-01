@@ -2,18 +2,25 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
-.whale-bay-view .players { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; margin-bottom:10px }
+.whale-bay-view .players { display:grid; grid-template-columns:repeat(var(--seat-count,4),minmax(0,1fr)); gap:6px; margin-bottom:10px }
+.whale-bay-view .many-players { grid-template-columns:repeat(auto-fit,minmax(min(100%,7rem),1fr)); max-height:clamp(6rem,20dvh,10rem); overflow-y:auto; overscroll-behavior-y:contain }
 .whale-bay-view .seat-0 { --seat:#a8492e; --tint:#f6dfcd }.whale-bay-view .seat-1 { --seat:#276b78; --tint:#d5e9e5 }
 .whale-bay-view .seat-2 { --seat:#836322; --tint:#f5e7bb }.whale-bay-view .seat-3 { --seat:#715580; --tint:#eadfef }
+.whale-bay-view .seat-4 { --seat:#356432; --tint:#e0ebd8 }.whale-bay-view .seat-5 { --seat:#90406c; --tint:#f3deea }
+.whale-bay-view .seat-6 { --seat:#405689; --tint:#dfe5f2 }.whale-bay-view .seat-7 { --seat:#805334; --tint:#f1e3d8 }
+.whale-bay-view .seat-8 { --seat:#326353; --tint:#d9ebe0 }.whale-bay-view .seat-9 { --seat:#724143; --tint:#efdedb }
 .whale-bay-view .player-card { padding:9px 8px; background:var(--paper); border:1px solid var(--line); border-top:3px solid var(--seat); border-radius:8px }
 .whale-bay-view .current-player { background:var(--tint); box-shadow:0 0 0 1px var(--seat) inset }
 .whale-bay-view .player-name { display:flex; align-items:center; gap:3px; flex-wrap:wrap; font-size:clamp(.7rem,1.4vw,.94rem); line-height:1.3 }
+.whale-bay-view .player-name strong { overflow-wrap:anywhere }
+.whale-bay-view .seat-role { font-size:.63rem; color:var(--muted) }
 .whale-bay-view .turn-lamp { font-size:.62rem; color:var(--seat); font-weight:700; white-space:nowrap }
 .whale-bay-view .balance { margin:.3rem 0 0 1.1rem; font-size:.75rem; color:var(--muted) }
 .whale-bay-view .property-value { margin:.13rem 0 0 1.1rem; color:var(--muted); font-size:.68rem }
-.whale-bay-view .token { display:inline-flex; align-items:center; justify-content:center; color:var(--seat); font-weight:900; line-height:1; font-size:1em }
+.whale-bay-view .token { display:inline-flex; flex:none; align-items:center; justify-content:center; min-width:1.45em; height:1.45em; padding:0 .1em; border-radius:50%; color:var(--seat); background:var(--tint); border:1px solid currentColor; font-weight:750; line-height:1; font-size:.8em; font-variant-numeric:tabular-nums }
+.whale-bay-view :is(.player-name,.ranking) .symbol { padding:0; height:auto; min-width:0; border:0; background:none; font-size:1em }
 .whale-bay-view .board { display:grid; width:100%; aspect-ratio:1.13; grid-template:repeat(5,minmax(0,1fr))/repeat(5,minmax(0,1fr)); gap:clamp(2px,.62vw,6px); padding:clamp(5px,1.15vw,12px); background:#2c5350; border:2px solid #244940; border-radius:15px; box-shadow:0 4px 0 #183931,0 8px 14px #23453118 }
-.whale-bay-view .tile { display:flex; flex-direction:column; align-items:stretch; justify-content:space-between; gap:1px; position:relative; overflow:hidden; min-width:0; min-height:0; padding:clamp(3px,.7vw,8px); border:0; border-radius:5px; background:#f5e8c7; color:#263e38; text-align:left }
+.whale-bay-view .tile { display:flex; flex-direction:column; align-items:stretch; justify-content:space-between; gap:1px; position:relative; overflow:hidden; min-width:0; min-height:0; container-type:inline-size; padding:clamp(3px,.7vw,8px); border:0; border-radius:5px; background:#f5e8c7; color:#263e38; text-align:left }
 .whale-bay-view .tile:nth-child(3n+1) { background:#e6e9cd }.whale-bay-view .tile:nth-child(3n+2) { background:#f6e1c5 }
 .whale-bay-view .tile.origin { background:#f3c878 }.whale-bay-view .tile.owned { box-shadow:inset 0 -4px var(--seat); background:var(--tint) }
 .whale-bay-view .tile:focus-visible { z-index:1 }.whale-bay-view .tile:hover { filter:brightness(1.04) }
@@ -22,7 +29,13 @@
 .whale-bay-view .owner-mark { color:var(--seat) }
 .whale-bay-view .tile-name { display:block; font-size:clamp(.7rem,1.45vw,1.12rem); line-height:1.18; font-weight:750; overflow-wrap:anywhere }
 .whale-bay-view .occupants { display:flex; align-items:end; flex-wrap:nowrap; gap:1px; min-height:clamp(9px,1.4vw,16px) }
-.whale-bay-view .occupants .token { border:1px solid currentColor; background:var(--paper); border-radius:50%; width:clamp(9px,1.55vw,18px); height:clamp(9px,1.55vw,18px); font-size:clamp(6px,.85vw,10px) }
+.whale-bay-view .occupants .token { background:var(--paper); min-width:13px; height:clamp(13px,1.55vw,18px); width:clamp(13px,1.55vw,18px); font-size:clamp(9px,.85vw,11px) }
+.whale-bay-view .occupant-count { white-space:nowrap; font-size:.67rem; font-weight:700; line-height:1.2 }
+.whale-bay-view .compact-count { display:none }
+@container (max-width:78px) {
+  .whale-bay-view .occupants.grouped .token { display:none }
+  .whale-bay-view .compact-count { display:inline }
+}
 .whale-bay-view .board-center { grid-area:2/2/5/5; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:clamp(3px,1vw,12px); overflow:hidden; border:1px solid #a9b79577; border-radius:7px; color:#fdf1ce; background:repeating-radial-gradient(ellipse at -20% 140%,transparent 0 22px,#bbd1a51b 23px 24px,transparent 25px 37px),#245451 }
 .whale-bay-view .center-anchor { font-family:"Segoe UI Symbol",sans-serif; color:#f5d19a; line-height:1; font-size:clamp(.95rem,3.5vw,2.7rem) }
 .whale-bay-view .board-name { font-size:clamp(1.12rem,3.4vw,2.8rem); letter-spacing:.08em; line-height:1.15 }
@@ -32,10 +45,11 @@
 .whale-bay-view .die { display:grid; grid-template:repeat(3,1fr)/repeat(3,1fr); gap:2px; padding:clamp(3px,.65vw,7px); width:clamp(25px,5vw,56px); aspect-ratio:1; background:#ffedcf; border-radius:17%; box-shadow:0 2px 0 #baa679 }
 .whale-bay-view .die-wrap:nth-child(2) .die { background:#f3c981 }.whale-bay-view .pip { border-radius:50% }.whale-bay-view .pip.on { background:#3d4537 }
 .whale-bay-view .die-wrap small { font-size:clamp(.53rem,1.1vw,.75rem); color:#dce7cf }
+.whale-bay-view .dice-note { font-size:.7rem; line-height:1.2; color:#dce7cf }
 .whale-bay-view .ranking { list-style:decimal; padding-left:1.65rem }.whale-bay-view .ranking li { padding:.3rem 0; color:var(--muted) }.whale-bay-view .ranking li>span { margin-right:.55rem }.whale-bay-view .ranking strong { color:var(--ink) }
 
 @media(max-width:760px) {
-  .whale-bay-view .player-card { padding:5px }.whale-bay-view .balance, .whale-bay-view .property-value { margin-left:0 }.whale-bay-view .turn-lamp { display:none }
+  .whale-bay-view .player-card { padding:5px }.whale-bay-view .balance, .whale-bay-view .property-value { margin-left:0 }
 }
 @media(max-width:620px) {
   .whale-bay-view .board { aspect-ratio:1.08 }.whale-bay-view .tile-name { font-size:clamp(.7rem,3.1vw,1rem) }.whale-bay-view .player-name { font-size:.78rem }
@@ -45,7 +59,7 @@
 }
 @media(max-width:350px) {
   .whale-bay-view .player-name { font-size:.7rem }.whale-bay-view .balance { font-size:.65rem }.whale-bay-view .center-anchor { display:none }
-  .whale-bay-view .board { aspect-ratio:1 }.whale-bay-view .occupants .token { width:8px;height:8px;font-size:6px }
+  .whale-bay-view .board { aspect-ratio:1 }
 }
 
 .whale-bay-view .table-size {
@@ -109,6 +123,7 @@
       & .player-card { display:grid; grid-template-columns:1fr auto; gap:2px }
       & .player-name { grid-column:1/-1 }
       & .balance, & .property-value { margin:0 }
+      & .many-players .player-card { display:block }
       & .chat > .panel-head { padding:.35rem .7rem }
       & #chat-form { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:3px 6px; padding:6px 8px }
       & #chat-input { height:2.5rem; min-height:2.5rem }
@@ -120,5 +135,15 @@
   @container (max-height:360px) {
     .board-center .center-anchor { display:none }
     .board-center .board-name { font-size:1.35rem }
+  }
+  @container (max-height:300px) {
+    #table:has(#settlement:empty) #board .board { width:min(100cqw,205cqh) }
+    #board .tile {
+      display:grid; grid-template-columns:auto minmax(0,1fr); grid-template-rows:auto minmax(0,1fr);
+      align-items:center; gap:0 2px;
+    }
+    #board .tile-top { grid-area:1/1; gap:2px; min-height:0 }
+    #board .occupants { grid-area:1/2; justify-self:end; min-height:0 }
+    #board .tile-name { grid-area:2/1/3/3; font-size:clamp(.62rem,18cqw,.9rem) }
   }
 }
