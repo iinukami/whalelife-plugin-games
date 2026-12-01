@@ -292,7 +292,7 @@ function renderLobby() {
       copy.append(facts);
     }
     const current = data.active;
-    if (childGame && current && current.gameId !== game.id && (!settled(current) || data.busy)) {
+    if (childGame && current && current.gameId !== game.id && !settled(current)) {
       copy.append(el('p','occupied','当前桌已由《' + current.title + '》占用。完成对局及结算后可以开新桌。'),
         gameLink(current.gameId,current.finished ? '查看结算' : '继续对局'));
     } else {
@@ -316,7 +316,7 @@ function settled(match) {
 }
 
 function canStart() {
-  return !mutation && !data.busy && (!data.active || settled(data.active));
+  return !mutation && (!data.active || settled(data.active));
 }
 
 function token(seat, name) {
@@ -331,6 +331,7 @@ function chatRow(match,event) {
   if (event.kind === 'chat') {
     const meta = el('div','chat-meta');
     meta.append(token(event.seat,playerName(match,event.seat)),el('strong','',playerName(match,event.seat)),el('time','',dateText(event.at,'clock')));
+    if (event.phase === 'postgame') meta.append(el('span','event-tag','局后'));
     row.append(meta,el('div','bubble',event.text));
   } else row.append(el('span','event-tag','回合 ' + event.round),el('span','',event.text));
   return row;
@@ -344,10 +345,11 @@ function renderChat(match) {
   stream.replaceChildren(...(rows.length ? rows : [el('p','empty','还没有人说话。')]));
   stream.scrollTop = atBottom ? stream.scrollHeight : atTop;
   $('chat-players').textContent = match.view.players.length + ' 位玩家';
-  $('chat-input').disabled = Boolean(match.finished);
-  $('chat-send').disabled = Boolean(match.finished || mutation);
-  $('hearing').hidden = !data.hearing || match.finished;
-  $('hearing-help').hidden = data.hearing || match.finished;
+  const canChat = !match.finished || match.chat?.canSendAfterFinish === true;
+  $('chat-input').disabled = !canChat;
+  $('chat-send').disabled = !canChat || mutation;
+  $('hearing').hidden = !data.hearing || !canChat;
+  $('hearing-help').hidden = data.hearing || !canChat;
   if (audioCapture && ($('hearing').hidden || audioCapture.id !== match.id)) cancelAudio();
 }
 
@@ -538,7 +540,8 @@ $('chat-form').addEventListener('submit',async e => {
   const input = $('chat-input');
   const raw = input.value;
   const text = raw.trim();
-  const id = data?.active?.id;
+  const id = tableId;
+  if (data?.active?.id !== id) return;
   if (mutation || !id || !text) return;
   if (text.length > 2000) { notice('桌聊消息超过 2000 字，请分段发送。'); return; }
   if (!chatAttempt || chatAttempt.id !== id || chatAttempt.raw !== raw) {

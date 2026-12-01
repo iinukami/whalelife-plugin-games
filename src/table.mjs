@@ -10,12 +10,14 @@ import { matchRoles, newRoster, seatedView, seatingChoice, seatingSpec } from '.
 function publicMatch(match, replay = false) {
   const { state, sessionId, seenChat, personaId, moves, legacyLocalControl, ...visible } = match;
   visible.roles = matchRoles(match);
+  visible.chat = { canSendAfterFinish: true };
   return replay ? { ...visible, moves } : visible;
 }
 
 function note(match, kind, seat, text) {
   match.events.push({ seq: match.events.length + 1, at: new Date().toISOString(),
-    round: match.view.round, kind, seat, text });
+    round: match.view.round, kind, seat, text,
+    ...(kind === 'chat' && match.finished ? { phase: 'postgame' } : {}) });
 }
 
 function snapshot(match, seat, action, round, actionId) {
@@ -27,17 +29,24 @@ function latestChat(match) {
   return match.events.findLast(event => event.kind === 'chat' && roles[event.seat] === 'human')?.seq ?? 0;
 }
 
+function settlementTask(match) {
+  if (!match.finished || !match.keepReflection || ['saved', 'stopped'].includes(match.reflectionStatus)) return null;
+  if (match.contextMode === 'full') return 'full';
+  return match.reflection ? 'remember' : 'reflection';
+}
+
+function settledRecord(match) {
+  return { ...match, events: match.events.filter(event => event.seq <= match.settlementSeq) };
+}
+
 function nextTask(match) {
   const roles = matchRoles(match);
   if (!match.finished && roles[match.view.current] === 'bot') return 'bot';
   if (!roles.includes('whale')) return null;
   if (!match.finished && roles[match.view.current] === 'whale') return 'turn';
   if (!match.finished && latestChat(match) > match.seenChat) return 'chat';
-  if (match.finished && match.keepReflection && !['saved', 'stopped'].includes(match.reflectionStatus)) {
-    if (match.contextMode === 'full') return 'full';
-    return match.reflection ? 'remember' : 'reflection';
-  }
-  return null;
+  if (match.finished && latestChat(match) > Math.max(match.seenChat ?? 0, match.settlementSeq)) return 'postgame';
+  return settlementTask(match);
 }
 
 export class Tables {
@@ -50,7 +59,7 @@ export class Tables {
     this.access = access;
     this.games = new Map();
     this.jobs = new Map();
-    this.wakeAgain = new Set();
+    this.wakeAgain = new Map();
     this.errors = new Map();
     this.tail = Promise.resolve();
   }
@@ -112,7 +121,7 @@ export class Tables {
       const previous = this.archive.history(sessionId)[0];
       if (previous) {
         const match = await this.archive.read(sessionId, previous.id);
-        if (!match.finished || nextTask(match)) throw Error('请先完成当前对局及局后记录');
+        if (!match.finished || settlementTask(match)) throw Error('请先完成当前对局及局后记录');
       }
       const game = this.game(gameId);
       const choice = seatingChoice(game.seating, seating);
@@ -132,12 +141,13 @@ export class Tables {
         seenChat: 0, finished: view.finished === true };
       if (match.finished) match.endedAt = match.startedAt;
       note(match, 'system', null, roles.length + ' 位玩家已入座');
+      if (match.finished) match.settlementSeq = match.events.length;
       snapshot(match, null, '开桌', view.round);
       await this.archive.save(match);
       return match.id;
     });
   }
-  async move(match, action, seat) {
+  async move(match, action, seat, forced = false) {
     const game = this.game(match.gameId);
     const roles = matchRoles(match);
     const selected = match.view.actions.find(item => item.id === action);
@@ -150,12 +160,19 @@ export class Tables {
     match.state = result.state;
     match.view = updatedView;
     match.finished = updatedView.finished;
-    if (match.finished) match.endedAt = new Date().toISOString();
+    if (match.finished) {
+      match.endedAt = new Date().toISOString();
+      match.settlementSeq = match.events.length;
+    }
     match.version++;
     snapshot(match, seat, selected.label, round, action);
+    if (forced) {
+      match.events.at(-1).automatic = 'forced';
+      match.moves.at(-1).automatic = 'forced';
+    }
   }
   async human(sessionId, command) {
-    await this.serialize(async () => {
+    const scope = await this.serialize(async () => {
       const match = await this.archive.read(sessionId, command.id);
       if (command.op === 'retry') {
         if (!nextTask(match)) throw Error('这盘没有等待继续的操作');
@@ -184,51 +201,59 @@ export class Tables {
         if (requestId !== undefined && (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{1,80}$/.test(requestId))) {
           throw Error('消息编号无效');
         }
-        const previous = requestId && match.events.find(event => event.requestId === requestId);
-        if (previous) {
-          if (previous.text !== command.text?.trim()) throw Error('消息编号已用于另一条消息');
-          return;
-        }
-        if (match.finished) throw Error('这盘游戏已经结束');
         if (typeof command.text !== 'string' || !command.text.trim() || command.text.length > 2000) {
           throw Error('桌聊请填写 1 至 2000 字');
         }
-        note(match, 'chat', matchRoles(match).indexOf('human'), command.text.trim());
+        const text = command.text.trim();
+        const previous = requestId && match.events.find(event => event.requestId === requestId);
+        if (previous) {
+          if (previous.text !== text) throw Error('消息编号已用于另一条消息');
+          const processed = Math.max(match.seenChat ?? 0, match.finished ? match.settlementSeq : 0);
+          if (previous.seq <= processed || !matchRoles(match).includes('whale') || this.jobs.has(match.id)) return false;
+          return match.finished ? 'postgame' : 'all';
+        }
+        note(match, 'chat', matchRoles(match).indexOf('human'), text);
         if (requestId) match.events.at(-1).requestId = requestId;
       } else throw Error('未知操作');
       await this.archive.save(match);
+      return match.finished && command.op === 'chat' ? 'postgame' : 'all';
     });
-    this.kick(sessionId, command.id);
+    if (scope !== false) this.kick(sessionId, command.id, scope);
   }
-  kick(sessionId, id) {
+  kick(sessionId, id, scope = 'all') {
     if (this.signal.aborted) return;
     if (this.jobs.has(id)) {
-      this.wakeAgain.add(id);
+      if (this.wakeAgain.get(id) !== 'all') this.wakeAgain.set(id, scope);
       return;
     }
     this.errors.delete(id);
-    const job = this.drain(sessionId, id)
+    const job = this.drain(sessionId, id, scope)
       .catch(error => { if (!this.signal.aborted) this.errors.set(id, error.message || '游戏处理失败，请重试'); })
       .finally(() => {
         this.jobs.delete(id);
-        if (this.wakeAgain.delete(id) && !this.errors.has(id)) this.kick(sessionId, id);
+        const pendingScope = this.wakeAgain.get(id);
+        this.wakeAgain.delete(id);
+        if (pendingScope && !this.errors.has(id)) this.kick(sessionId, id, pendingScope);
       });
     this.jobs.set(id, job);
   }
-  async drain(sessionId, id) {
+  async drain(sessionId, id, scope) {
     for (;;) {
       this.signal.throwIfAborted();
       const match = await this.archive.read(sessionId, id);
       const mode = nextTask(match);
-      if (!mode) return;
+      if (!mode || (scope === 'postgame' && mode !== 'postgame')) return;
       if (mode === 'full' || mode === 'remember') {
         if (mode === 'full') {
           if (!this.writeFullContext) throw Error('宿主缺少完整游戏上下文写入接口');
           if (match.reflectionStatus === 'pending') {
-            match.reflectionStatus = 'writing';
-            await this.serialize(() => this.archive.save(match));
+            await this.serialize(async () => {
+              const current = await this.archive.read(sessionId, id);
+              current.reflectionStatus = 'writing';
+              await this.archive.save(current);
+            });
           }
-          await this.writeFullContext(match);
+          await this.writeFullContext(settledRecord(match));
         } else {
           await this.remember(sessionId, {
             event_id: 'game-' + id, outcome: 'succeeded', text: match.reflection,
@@ -242,33 +267,45 @@ export class Tables {
         });
         continue;
       }
-      const game = this.game(match.gameId);
-      let signal = AbortSignal.any([this.signal, game.signal]);
+      // A finished table remains available even if the game that created it was removed.
+      const game = match.finished ? this.games.get(match.gameId) : this.game(match.gameId);
+      let signal = game ? AbortSignal.any([this.signal, game.signal]) : this.signal;
+      const forced = mode === 'turn' && match.view.actions.length === 1 &&
+        match.view.actions[0].forced === true && latestChat(match) <= match.seenChat &&
+        !game.capabilities.some(item => item.required);
       let answer;
-      if (mode === 'bot') answer = { action: await game.adapter.bot(match.state) };
+      if (forced) answer = { action: match.view.actions[0].id };
+      else if (mode === 'bot') answer = { action: await game.adapter.bot(match.state) };
       else {
         const options = mode === 'turn' ? await this.access.turn(game, match, sessionId, signal) : { signal };
         signal = options.signal;
+        const input = publicMatch(mode === 'reflection' ? settledRecord(match) : match);
+        if (typeof game?.adapter.modelView === 'function') {
+          input.modelView = await game.adapter.modelView(structuredClone(match.view), { seat: input.roles.indexOf('whale'), mode });
+          signal.throwIfAborted();
+        }
+        input.seenChat = mode === 'postgame' ? Math.max(match.seenChat ?? 0, match.settlementSeq) : match.seenChat;
         answer = await this.whale.decide({ sessionId, mode, ...options,
-          match: { ...publicMatch(match), personaId: match.personaId } });
+          match: { ...input, personaId: match.personaId } });
       }
       signal.throwIfAborted();
       await this.serialize(async () => {
         signal.throwIfAborted();
         const current = await this.archive.read(sessionId, id);
-        if (current.finished && mode !== 'reflection') return;
+        if (current.finished && mode !== 'reflection' && mode !== 'postgame') return;
         if (mode !== 'chat' && match.version !== current.version) return;
+        if (forced && latestChat(current) > current.seenChat) return;
         if (answer.personaId && !current.personaId) current.personaId = answer.personaId;
         if (mode === 'reflection') {
           if (!answer.reflection?.trim()) throw Error('还没有收到鲸鲸的感想');
           current.reflection = answer.reflection.trim();
           current.reflectionStatus = 'writing';
         } else {
-          if (mode !== 'bot') {
+          if (mode !== 'bot' && !forced) {
             current.seenChat = Math.max(current.seenChat, latestChat(match));
             if (answer.say) note(current, 'chat', matchRoles(current).indexOf('whale'), answer.say);
           }
-          if (mode !== 'chat') await this.move(current, answer.action, match.view.current);
+          if (mode !== 'chat' && mode !== 'postgame') await this.move(current, answer.action, match.view.current, forced);
         }
         await this.archive.save(current);
       });

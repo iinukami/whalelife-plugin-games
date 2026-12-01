@@ -21,7 +21,7 @@ function fixture(run, { immediate = false } = {}) {
     calls.push(input);
     const session = { id: input.sessionId, peer: input.sessionId, personaId: input.persona ?? 'whale', channel: 'plugin',
       account: 'games', origin: { ...input.origin, plugin: 'games' }, transientContext: true };
-    return run(input, changes => tool.run({}, { ...session, ...changes }), session);
+    return run(input, (changes, args = {}) => tool.run(args, { ...session, ...changes }), session);
   };
   return { whale: createWhale(host), controller, calls, read: session => tool.run({}, session) };
 }
@@ -48,6 +48,81 @@ test('only the transient tool sees the board; final and actions return to the ga
 test('a no-tool model gets no board and cannot submit even a legal-looking action', async () => {
   const f = fixture(input => { assert.doesNotMatch(JSON.stringify(input), /本桌私有标记/); return '{"action":"buy"}'; });
   await assert.rejects(f.whale.decide({ sessionId: 's', match: match(), mode: 'turn' }), /未读取/);
+});
+
+test('decision payload uses the public summary and recent window; current job can page history and request the full public board', async t => {
+  const table = match();
+  Object.assign(table, { roles: ['human','whale'], seenChat: 7,
+    modelView: { shop: '书店', current: 0, actions: [{ id: 'invented' }] } });
+  Object.assign(table.view, { players: [{ name: '玩家' }, { name: '鲸鲸' }], round: 8,
+    animation: '展示层标记'.repeat(5000), actions: [{ id: 'buy', label: '买下书店' }, { id: 'pass', label: '放弃' }] });
+  table.events = Array.from({length:72}, (_, i) => ({
+    seq: i + 1, kind: [1,11,65].includes(i) ? 'chat' : 'action', seat:i % 2 ? 0 : 1, text:'事件' + (i + 1),
+    requestId:'不应进入模型的请求凭据',
+  }));
+  let initialBytes;
+  const f = fixture((_input, read) => {
+    assert.equal(read({}, {fullView:true}).content.available, false);
+    assert.equal(read({}, {beforeSeq:70}).content.available, false);
+    const initial = read().content;
+    initialBytes = Buffer.byteLength(JSON.stringify(initial));
+    assert.equal(initial.view.shop, '书店');
+    assert.equal(initial.view.current, 1);
+    assert.equal(initial.view.round, 8);
+    assert.deepEqual(initial.view.actions, table.view.actions);
+    assert.deepEqual(initial.seats, [{ name:'玩家',role:'human' }, { name:'鲸鲸',role:'whale' }]);
+    assert.deepEqual(initial.unansweredChat.map(e => e.seq), [12]);
+    assert.equal(initial.events.length, 16);
+    assert.doesNotMatch(JSON.stringify(initial), /展示层标记|invented|不应进入模型的请求凭据/);
+    let cursor = initial.beforeSeq;
+    const sequence = initial.events.map(e => e.seq);
+    while (cursor) {
+      const page = read({}, {beforeSeq:cursor});
+      assert.equal(page.receipt, null);
+      assert.equal(page.content.view, undefined);
+      sequence.unshift(...page.content.events.map(e => e.seq));
+      cursor = page.content.beforeSeq;
+    }
+    assert.deepEqual(sequence, table.events.map(e => e.seq));
+    assert.deepEqual(read({}, {fullView:true}).content.view, table.view);
+    assert.equal(read({}, {beforeSeq:'12'}).content.available, false);
+    assert.equal(read({ id:'another-session' }, {fullView:true}).content.available, false);
+    return '{"action":"pass"}';
+  });
+  assert.equal((await f.whale.decide({sessionId:'s',match:table,mode:'turn'})).action, 'pass');
+  const previousBytes = Buffer.byteLength(JSON.stringify({ view:table.view, events:table.events }));
+  t.diagnostic(`Synthetic table: first tool payload ${initialBytes} UTF-8 bytes; former view and events ${previousBytes} bytes`);
+  assert.ok(initialBytes < previousBytes / 10, `model-bound fixture payload: ${initialBytes} vs ${previousBytes} bytes`);
+  const invalid = fixture((_input, read) => {read(); return '{"action":"invented"}';});
+  await assert.rejects(invalid.whale.decide({sessionId:'s',match:table,mode:'turn'}), /不可用/);
+});
+
+test('reflection sees the whole supplied settlement timeline; postgame can speak or remain silent and cannot act', async () => {
+  const table = match();
+  table.view = { finished:true, actions:[], rankings:[{seat:0,place:1},{seat:1,place:2}] };
+  table.modelView = { result:'终局' };
+  table.events = Array.from({length:35}, (_, i) => ({ seq:i+1, seat:0, kind:'action', text:'第'+(i+1)+'步' }));
+  let answer = '{"say":"是的，我们收桌啦。"}';
+  const f = fixture((_input, read) => {
+    const current = read().content;
+    assert.deepEqual(current.view.rankings, table.view.rankings);
+    if (current.mode === 'reflection') {
+      assert.deepEqual(current.events.map(e => e.text), table.events.map(e => e.text));
+      assert.equal(current.beforeSeq, undefined);
+      return '{"reflection":"收桌的那一刻很开心。"}';
+    }
+    assert.equal(current.mode,'postgame');
+    assert.ok(current.events.length < table.events.length);
+    assert.equal(current.events.at(-1).phase,'postgame');
+    return answer;
+  });
+  assert.equal((await f.whale.decide({sessionId:'s',match:table,mode:'reflection'})).reflection,'收桌的那一刻很开心。');
+  table.events.push({seq:36,kind:'chat',seat:0,text:'收桌了吗？',phase:'postgame'});
+  assert.equal((await f.whale.decide({sessionId:'s',match:table,mode:'postgame'})).say,'是的，我们收桌啦。');
+  answer = '{}';
+  assert.equal((await f.whale.decide({sessionId:'s',match:table,mode:'postgame'})).say,undefined);
+  answer = '{"action":"again"}';
+  await assert.rejects(f.whale.decide({sessionId:'s',match:table,mode:'postgame'}), /不属于/);
 });
 
 test('wrong routing, missing isolation, wrong persona, expired and unrelated sessions have no read', async () => {

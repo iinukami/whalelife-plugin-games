@@ -10,12 +10,15 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fixtureInfo } from './fixtures/table-adapter.mjs';
+import { checkSharedComposer } from './fixtures/shared-composer.mjs';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
 const scratch = resolve(project, '.artifacts', 'tests');
 const priorConversation = '日常聊天夹具：昨天在码头捡到了贝壳。';
 const playerChat = '本局桌聊夹具：记得那家海风书店。';
 const whaleChat = '鲸鲸的桌聊夹具：我去下一条街。';
+const afterChat = '局后问题夹具：刚才为什么那样选？';
+const afterReply = '局后回答夹具：我看中了后面那一步。';
 const reflection = '我记得在码头开店的这晚，掷骰时还一起聊起了海风。' +
   '再走一圈我会多看看别人的位置，留个小点数有时比选大点数更有趣。🐳'.repeat(17);
 
@@ -56,6 +59,7 @@ function fixtureModel() {
   let counter = 0;
   const seen = new Set();
   let afterGame;
+  let postgameReplies = 0;
   let ordinary = true;
   const chat = async request => {
     const messages = request.messages;
@@ -72,6 +76,15 @@ function fixtureModel() {
     assert.equal(result.ok, true, JSON.stringify(result));
     const table = result.result;
     seen.add(table.mode);
+    if (table.game === fixtureInfo.title) {
+      assert.deepEqual(table.view.fixturePerspective, {player:'测试席2', mode:table.mode});
+      assert.equal(Object.hasOwn(table.view, 'board'), false);
+    }
+    if (table.mode === 'postgame') {
+      assert.ok(table.events.some(e => e.phase === 'postgame' && e.text === afterChat));
+      postgameReplies++;
+      return reply(JSON.stringify({say:afterReply}));
+    }
     if (table.mode === 'chat') return reply(JSON.stringify({ say: whaleChat }));
     if (table.mode === 'reflection') return reply(JSON.stringify({ reflection }));
     assert.equal(table.mode, 'turn', JSON.stringify(table));
@@ -79,10 +92,34 @@ function fixtureModel() {
     assert.ok(action?.id);
     return reply(JSON.stringify({ action: action.id, say: whaleChat }));
   };
-  return { chat, seen, ordinary: value => { ordinary = value; }, lastContext: () => afterGame };
+  return { chat, seen, ordinary: value => { ordinary = value; }, lastContext: () => afterGame,
+    postgameReplies: () => postgameReplies };
 }
 
-async function checkGameAccess({ app, origin, api, request, catalog, post, wait, session }) {
+async function checkPostgame({id, post, wait, read, request, api, model}) {
+  const before = (await read('?id=' + id)).match;
+  assert.equal((await read()).active.chat.canSendAfterFinish, true);
+  assert.equal(before.settlementSeq, before.events.at(-1).seq);
+  assert.equal((await request(api, {op:'action', id, version:before.version, action:'advance'})).status,400);
+  const priorCalls = model.postgameReplies();
+  const command = {op:'chat', id, requestId:'after-the-bell', text:afterChat};
+  await post(command);
+  await post(command);
+  await wait(s => !s.busy && !s.error && s.active.events.some(e => e.phase === 'postgame' && e.text === afterReply));
+  assert.equal((await request(api, {...command, text:'修改同一个编号'})).status, 400);
+  await post(command);
+  await wait(s => !s.busy);
+  assert.equal(model.postgameReplies(), priorCalls + 1);
+  const replay = (await read('?id=' + id)).match;
+  assert.deepEqual(replay.events.filter(e => e.phase === 'postgame').map(e => [e.kind,e.seat,e.text]),
+    [['chat',0,afterChat],['chat',1,afterReply]]);
+  for (const field of ['id','view','version','moves','settlementSeq','endedAt','reflection','reflectionStatus','contextMode']) {
+    assert.deepEqual(replay[field], before[field], 'postgame chat changed ' + field);
+  }
+  return command;
+}
+
+async function checkGameAccess({ app, origin, api, request, catalog, post, wait, read, cookie, oldId, session }) {
   const lifetime = new AbortController();
   const gameId = 'frame-fixture';
   const service = app.runtime.services.get('games').value;
@@ -97,7 +134,7 @@ async function checkGameAccess({ app, origin, api, request, catalog, post, wait,
     newGame: () => ({ finished: false }),
     view: state => ({ ...state, current: 2, round: 1, rounds: 1, players: [
       {name:'一号',role:'human'}, {name:'二号',role:'bot'}, {name:'三号',role:'whale'}],
-      actions: state.finished ? [] : [{id:'finish', label:'完成'}] }),
+      actions: state.finished ? [] : [{id:'finish', label:'完成', forced:true}] }),
     act: (state, id) => { assert.equal(id,'finish'); actions.push('act'); return {state:{finished:true},events:['已完成']}; },
     bot: () => { throw Error('这一局从鲸鲸的回合开始'); },
     getFrame: (view, {signal}) => {
@@ -124,10 +161,17 @@ async function checkGameAccess({ app, origin, api, request, catalog, post, wait,
       body:JSON.stringify(permission(true))});
     assert.equal(unauthenticated.status,401);
     let backend = 'auxiliary';
+    const hearing = [];
     await app.runtime.load('vision', {id:'vision',name:'视听测试',version:'1.0.0',description:'合成画面'}, ctx => {
       ctx.provide('vision', {
+        audiovisualApiVersion:'1.0.0',
         status: () => ({serviceVersion:'1.0.0',mainModelViewing:true,mediaPreparation:true,localVision:{backend}}),
         offerMedia: payload => {
+          if (payload.mime === 'audio/wav') {
+            assert.deepEqual(payload, {sessionId:session, mime:'audio/wav', base64:'AQID'});
+            hearing.push('offer');
+            return {mediaRef:'fixture-audio',info:{durationSeconds:2}};
+          }
           assert.deepEqual(payload,{sessionId:session,...frame});
           actions.push('offer'); return {mediaRef:'fixture-frame',info:{kind:'image',mime:frame.mime}};
         },
@@ -135,7 +179,16 @@ async function checkGameAccess({ app, origin, api, request, catalog, post, wait,
           assert.deepEqual(media,{sessionId:session,mediaRef:'fixture-frame'}); actions.push('prepare');
           return {mediaRef:media.mediaRef,images:[frame]};
         },
-        release: media => { assert.equal(media.mediaRef,'fixture-frame'); actions.push('release'); },
+        understand: media => {
+          assert.deepEqual(media, {sessionId:session, mediaRef:'fixture-audio', visual:false,
+            audio:['speech'], fromSeconds:0, toSeconds:2});
+          hearing.push('transcribe');
+          return {audio:{tasks:[{task:'speech',status:'completed',evidence:{text:afterChat}}]}};
+        },
+        release: media => {
+          if (media.mediaRef === 'fixture-audio') hearing.push('release');
+          else { assert.equal(media.mediaRef,'fixture-frame'); actions.push('release'); }
+        },
       });
     });
     assert.equal((await request(api,permission(true))).status,400,'incompatible provider mode');
@@ -144,6 +197,17 @@ async function checkGameAccess({ app, origin, api, request, catalog, post, wait,
     assert.equal((await request(api,start)).status,400,'available providers still need a per-game grant');
     await post(permission(true));
     assert.equal((await capabilities())[0].granted,true);
+    const oldBefore = (await read('?id=' + oldId)).match;
+    assert.notEqual((await read()).active.id, oldId);
+    assert.equal((await read()).hearing, true);
+    const transcribe = id => fetch(origin + '/plugins/games/hearing?id=' + id, {method:'POST',
+      headers:{Cookie:cookie, Origin:origin, 'Content-Type':'audio/wav'}, body:Buffer.from([1,2,3])});
+    assert.equal((await transcribe('unknown-table')).status, 400);
+    const transcript = await transcribe(oldId);
+    assert.equal(transcript.status,200);
+    assert.deepEqual(await transcript.json(),{text:afterChat});
+    assert.deepEqual(hearing,['offer','transcribe','release']);
+    assert.deepEqual((await read('?id=' + oldId)).match, oldBefore, 'transcription is a draft until sent');
     app.llm.chat = async ({messages}) => {
       const hasFrame = messages.some(m => Array.isArray(m.content) && m.content.some(p =>
         p.type === 'image_url' && p.image_url.url === 'data:image/png;base64,' + png));
@@ -199,6 +263,12 @@ async function playWithoutWhale({app, gameId, post, read, wait}) {
       assert.deepEqual(replay.events.filter(e => e.kind === 'chat').map(e => [e.seat,e.text]), [[0,message]]);
       assert.deepEqual(new Set(replay.moves.filter(move => move.seat !== null).map(move => move.seat)),
         new Set(roles.keys()));
+      assert.equal(match.chat.canSendAfterFinish,true);
+      await post({op:'chat', id:match.id, requestId:'solo-postgame', text:'我的独桌局后留言'});
+      const settled = (await wait(snapshot => !snapshot.busy)).active;
+      assert.equal(settled.events.at(-1).phase,'postgame');
+      assert.equal(settled.events.at(-1).seat,0);
+      assert.equal(calls,0);
     }
   } finally { app.llm.chat = previousChat; }
 }
@@ -450,13 +520,30 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     assert.ok(context.includes(priorConversation));
     assert.ok(!context.includes(playerChat));
     assert.ok(!context.includes(whaleChat));
-    await app.runtime.action('games', 'reload');
-    assert.ok((await read('?id=' + first)).match.finished);
+    await app.runtime.action('games', 'stop');
+    // Recreate the previous release's completed-file shape inside this disposable host.
+    const archivePath = join(root, 'plugins/games/data/matches', first + '.json');
+    const currentSave = JSON.parse(await readFile(archivePath, 'utf8'));
+    const oldFields = ['id','sessionId','gameId','title','startedAt','endedAt','state','view','roles','legacyLocalControl',
+      'version','events','moves','contextMode','keepReflection','reflectionStatus','seenChat','finished','personaId'];
+    for (const move of currentSave.moves) delete move.actionId;
+    await writeFile(archivePath, JSON.stringify(Object.fromEntries(oldFields.filter(k => k in currentSave).map(k => [k,currentSave[k]]))));
+    await app.runtime.action('games','start');
     model.ordinary(false);
-    await play(true);
+    const postgameApi = {post, wait, read, request, api, model};
+    const delivered = await checkPostgame({...postgameApi, id:first});
+    await checkSharedComposer(await (await request(gamePath)).text(),
+      await (await request('/plugins/games/app.js')).text(), await read());
+    const priorCalls = model.postgameReplies();
+    await app.runtime.action('games','reload');
+    await post(delivered);
+    await wait(s => !s.busy);
+    assert.equal(model.postgameReplies(),priorCalls);
+    const summary = await play(true);
+    await checkPostgame({...postgameApi, id:summary});
     assert.equal((await catalog()).settings.keepReflection, false);
     await app.runtime.events.drain();
-    assert.deepEqual([...model.seen].sort(), ['chat', 'reflection', 'turn']);
+    assert.deepEqual([...model.seen].sort(), ['chat', 'postgame', 'reflection', 'turn']);
     const memory = await app.memoryEngine.state(session);
     const notes = memory.records.filter(row => row.origin?.action === '局后感想');
     assert.ok(notes.length > 1);
@@ -465,6 +552,7 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     const saved = JSON.stringify(memory);
     assert.ok(!saved.includes(playerChat));
     assert.ok(!saved.includes(whaleChat));
+    assert.ok(!saved.includes(afterChat) && !saved.includes(afterReply));
     // Use the installed parent HTTP routes. Observe the prompt sent by the host on an
     // unrelated ordinary chat, without invoking the replay tool or searching episodes.
     const startMarker = '桌聊首条-白云电台';
@@ -504,6 +592,7 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     assert.equal(full.reflectionStatus, 'saved');
     const archive = (await read('?id=' + fullId)).match;
     assert.equal(archive.moves.length, 5);
+    await checkPostgame({...postgameApi, id:fullId});
     await app.runtime.action('games','reload');
     await app.sessions.chat(session, '接着聊今天的安排吧。', () => {});
     const nextContext = JSON.stringify(fullTexts.at(-1));
@@ -515,8 +604,9 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     assert.ok(nextContext.indexOf(startMarker) < nextContext.indexOf(endMarker));
     assert.ok(!nextContext.includes('仅适配器可见的夹具种子'));
     assert.ok(!nextContext.includes('没有邀请鲸鲸的桌聊'));
+    assert.ok(!nextContext.includes(afterChat) && !nextContext.includes(afterReply));
     await app.sessions.chat(other, '接着聊今天的安排吧。', () => {});
     const otherContext = JSON.stringify(fullTexts.at(-1));
     assert.ok(!otherContext.includes(startMarker) && !otherContext.includes(endMarker));
-    await checkGameAccess({app,origin,api,request,catalog,post,wait,session});
+    await checkGameAccess({app,origin,api,request,catalog,post,wait,session,read,cookie,oldId:first});
 });

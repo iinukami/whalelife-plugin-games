@@ -76,6 +76,8 @@ export class Archive {
     if (!id || this.entries.get(id)?.sessionId !== sessionId) throw Error('当前会话中找不到这盘游戏');
     const match = JSON.parse(await readFile(join(this.directory, id + '.json'), 'utf8'));
     match.contextMode ??= contextMode(match.keepReflection === true);
+    // Up to 0.1.6 every archived event preceded or completed settlement.
+    if (match.finished) match.settlementSeq ??= match.events.findLast(event => event.phase !== 'postgame')?.seq ?? 0;
     return match;
   }
   async save(match) {

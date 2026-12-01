@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { Archive } from '../src/archive.mjs';
 import { GameAccess } from '../src/access.mjs';
 import { Tables } from '../src/table.mjs';
+import { fullContextMessages } from '../src/context.mjs';
 import { transcribe } from '../src/plugin.mjs';
 import { adapter, fixtureInfo } from './fixtures/table-adapter.mjs';
 
@@ -95,6 +96,13 @@ test('incomplete full-context writes can resume after reload or be stopped to op
   }
   const resumed = await finish('resumed');
   const stopped = await finish('stopped');
+  await f.tables.human('resumed', {op:'chat', id:resumed, requestId:'failed-settlement', text:'还能在桌边聊吗？'});
+  await f.tables.jobs.get(resumed);
+  const paused = await f.tables.replay('resumed', resumed);
+  assert.equal(paused.reflectionStatus, 'writing');
+  assert.equal(paused.events.at(-1).phase, 'postgame');
+  assert.equal(f.replies.at(-1).mode, 'postgame');
+  assert.deepEqual(attempts, [resumed, stopped], 'chat must not retry the interrupted settlement');
   await f.tables.human('stopped', {op:'skipReflection', id:stopped});
   await f.tables.jobs.get(stopped);
   const skipped = await f.tables.replay('stopped', stopped);
@@ -102,6 +110,13 @@ test('incomplete full-context writes can resume after reload or be stopped to op
   assert.equal(skipped.contextMode, 'full');
   assert.equal(skipped.moves.length, 5);
   await f.tables.start('stopped', fixtureInfo.id, 'off', {inviteWhale:false});
+  await f.tables.human('stopped', {op:'chat', id:stopped, requestId:'quiet-reply', text:'这盘先聊到这里。'});
+  await f.tables.jobs.get(stopped);
+  const quiet = await f.tables.replay('stopped', stopped);
+  assert.equal(quiet.reflectionStatus, 'stopped');
+  assert.equal(quiet.events.length, skipped.events.length + 1);
+  assert.equal(quiet.events.at(-1).phase, 'postgame');
+  assert.equal(f.replies.at(-1).mode, 'postgame');
   assert.deepEqual(attempts, [resumed, stopped]);
 
   const reopened = new Archive(f.archive.path);
@@ -136,6 +151,125 @@ test('a saved table from before seat roles keeps the original invited whale and 
   assert.deepEqual(replay.roles, ['human','whale','bot','bot']);
   assert.equal(replay.view.current,0);
   assert.ok(replay.moves.some(move => move.seat === 1));
+});
+
+test('a delayed postgame reply stays at its original table after the next game starts', async t => {
+  const f = await fixture(t);
+  for (let i = 0; i < 2; i++) {
+    const {version} = await f.read();
+    await f.tables.human('session-a', {op:'action', id:f.id, version, action:'advance'});
+    await f.settle();
+  }
+  const atFinish = await f.tables.replay('session-a', f.id);
+  assert.equal(atFinish.finished,true);
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.after(release.resolve);
+  let calls = 0;
+  f.tables.whale.decide = async ({mode, match}) => {
+    assert.equal(mode, 'postgame');
+    assert.equal(match.id, f.id);
+    entered.resolve();
+    calls++;
+    await release.promise;
+    return {say:'原桌答复'};
+  };
+  const command = {op:'chat', id:f.id, requestId:'same-old-table', text:'旧桌问题'};
+  await f.tables.human('session-a', command);
+  await Promise.race([entered.promise, f.tables.jobs.get(f.id).then(() => assert.fail('missing postgame task'))]);
+  let next;
+  try {
+    next = await f.tables.start('session-a', fixtureInfo.id, 'off');
+    await f.tables.human('session-a', command);
+    await assert.rejects(f.tables.human('session-b', command));
+  } finally { release.resolve(); }
+  await f.settle();
+  const original = await f.tables.replay('session-a', f.id);
+  assert.deepEqual(original.events.slice(atFinish.events.length).map(e => [e.phase,e.seat,e.text]),
+    [['postgame',0,'旧桌问题'],['postgame',1,'原桌答复']]);
+  assert.equal(calls,1);
+  assert.deepEqual(original.moves,atFinish.moves);
+  assert.equal(original.settlementSeq,atFinish.events.at(-1).seq);
+  assert.equal(original.version,atFinish.version);
+  const active = (await f.tables.status('session-a')).active;
+  assert.equal(active.id,next);
+  assert.equal(active.events.length,1);
+});
+
+test('summary and full retries freeze the same ending before newly persisted postgame messages', async t => {
+  const f = await fixture(t);
+  const match = await f.read();
+  match.state.steps = match.state.players.length * 2;
+  match.view = adapter.view(match.state);
+  match.finished = true;
+  match.endedAt = new Date().toISOString();
+  match.settlementSeq = 2;
+  match.moves.push({seq:2, round:2, seat:0, action:'结束', view:match.view});
+  match.events.push({seq:2, kind:'action', round:2, seat:0, text:'最终决定'},
+    {seq:3, kind:'chat', phase:'postgame', round:2, seat:0, text:'晚于结算的提问', requestId:'already-received'});
+  match.keepReflection = true;
+  // Saved just after a postgame message arrived, before settlement work completed.
+  for (const mode of ['summary','full']) {
+    const session = 'frozen-' + mode;
+    const id = await f.tables.start(session, fixtureInfo.id, mode, {inviteWhale:true});
+    await f.archive.save({...match, sessionId:session, id, contextMode:mode, reflectionStatus:'pending'});
+    const remember = [];
+    f.tables.remember = async (_session, entry) => { remember.push(entry.text); };
+    f.tables.writeFullContext = async record => { remember.push(fullContextMessages(record).join('\n')); };
+    f.tables.whale.decide = async ({mode:task, match:input}) => {
+      if (task === 'postgame') return {say:'另外回复'};
+      assert.equal(task,'reflection');
+      const text = input.events.map(e => e.text).join('\n');
+      return {reflection:text};
+    };
+    await f.tables.human(session, {op:'retry', id});
+    await f.tables.jobs.get(id);
+    const after = await f.tables.replay(session,id);
+    assert.equal(after.reflectionStatus,'saved');
+    assert.equal(after.events.at(-1).text,'另外回复');
+    assert.equal(after.events.at(-1).phase,'postgame');
+    assert.equal(remember.length,1);
+    assert.match(remember[0], /最终决定/);
+    assert.doesNotMatch(remember[0], /晚于结算的提问|另外回复/);
+  }
+});
+
+test('only an explicitly forced sole action without pending conversation can bypass the whale', async t => {
+  const f = await fixture(t);
+  const lifetime = new AbortController();
+  t.after(() => lifetime.abort());
+  const cases = [
+    {name:'forced', actions:[{id:'a', forced:true}], expectedCalls:0},
+    {name:'normal', actions:[{id:'a'}], expectedCalls:1},
+    {name:'choice', actions:[{id:'a', forced:true}, {id:'b'}], expectedCalls:1},
+    {name:'with-chat', actions:[{id:'a', forced:true}], text:'刚刚收到的真人问题', expectedCalls:1},
+  ];
+  for (const {name, actions, text, expectedCalls} of cases) {
+    let applied = 0;
+    const players = text ? [{name:'机器人',role:'bot'}, {name:'鲸鲸',role:'whale'},
+      {name:'本机玩家',role:'human'}, {name:'另一位玩家',role:'human'}] : [{name:'玩家',role:'human'}, {name:'鲸鲸',role:'whale'}];
+    const direct = {...adapter, newGame: () => false, act: (state, action) => {
+      assert.equal(state,false);
+      assert.equal(action,'a');
+      applied++;
+      return {state:true, events:['已走一步']};
+    }, view: finished => ({finished,round:1,rounds:1,current:1,actions:finished?[]:actions,players})};
+    f.tables.registerGame({id:name, title:'决策夹具'},direct,lifetime.signal);
+    const session = 'decision-' + name;
+    const id = await f.tables.start(session,name,'off',{inviteWhale:true});
+    const before = f.replies.length;
+    if (text) await f.tables.human(session,{op:'chat',id,text,requestId:'on-the-turn'});
+    else f.tables.kick(session,id);
+    await f.tables.jobs.get(id);
+    const after = await f.tables.replay(session,id);
+    assert.equal(after.finished,true);
+    assert.equal(applied,1);
+    assert.equal(f.replies.length-before,expectedCalls,name);
+    assert.equal(after.moves.at(-1).actionId,'a');
+    assert.equal(after.moves.at(-1).automatic,expectedCalls ? undefined : 'forced');
+    assert.equal(after.events.at(-1).automatic,after.moves.at(-1).automatic);
+    if (text) assert.ok(f.replies.at(-1).match.events.some(e => e.seat === 2 && e.text === text));
+  }
 });
 
 test('a new fixed-seat legacy game can leave its companion seat under player control', async t => {

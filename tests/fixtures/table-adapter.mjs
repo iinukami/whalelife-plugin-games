@@ -20,6 +20,9 @@ export const adapter = {
       board: ['公开盘面步骤' + steps], actions: finished ? [] : [{ id: 'advance', label: '推进行动' + steps }],
       rankings: finished ? players.map((player, seat) => ({ seat, name: player.name })) : [] };
   },
+  modelView(view, { seat, mode }) {
+    return { fixturePerspective: { player: view.players[seat].name, mode } };
+  },
   act(state, choice) {
     if (choice !== 'advance') throw Error('无效的夹具操作');
     return { state: { ...state, steps: state.steps + 1, current: (state.current + 1) % state.players.length },

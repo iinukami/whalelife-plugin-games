@@ -1,4 +1,4 @@
-# 游戏平台接口 0.1.6
+# 游戏平台接口 0.1.7
 
 父插件 ID 为 `games`。子插件放在 `sub/<gameId>/`，在自己的 manifest 里声明 `depends: [games]`，拥有自己的启停生命周期。父插件通过宿主的公开服务接收子插件注册。
 
@@ -37,11 +37,23 @@ await ctx.get('games').registerGame({ id, title }, { newGame, view, act, bot }, 
 
 未邀请本地 AI 的桌只保存本地对局。受邀时按开局选择的上下文模式结算。旧局按存档恢复实际名单。固定席旧游戏仍使用无参 `newGame()`，未邀请时其预留角色可由本地玩家操作。
 
+## 结算与原桌聊天
+
+当 `view.finished` 成立，平台以 `settlementSeq` 记下最后一条局内事件的序号，固定终盘、排名、行动记录、棋盘版本及结束时间。旧版已结算存档缺少该字段时，用最后一条非局后事件的序号恢复边界。
+
+自绘聊天框在对局结束后读取 `match.chat?.canSendAfterFinish === true`，成立时继续接受文字和已确认的语音转写。读取 `GET /plugins/games/api?id=<对局编号>` 或发送消息均使用原桌编号。平台把局后桌聊追加为 `kind: 'chat', phase: 'postgame'` 事件。原桌邀请过鲸鲸时，真人发言触发原会话、原桌的 `postgame` 临时任务，只接受 `{say: '…'}` 或 `{}`。即使玩家已开新桌，延迟到达的回复也保存到被提问的桌上。
+
+客户端每次新发言生成一个 `requestId`（1 至 80 位英文字母、数字或连字符），发送 `{op: 'chat', id, text, requestId}`。发送结果不明时，重发相同桌号、编号和原文，平台只保存一条发言。鲸鲸已回应或选择沉默时，重发直接返回成功。鲸鲸正在处理该桌时由现有任务继续。上次发言已入档但处理前中断时，重发同一编号可恢复处理。这些规则同样适用于已开新局后的旧桌。同一编号配不同文字会返回错误。旧客户端仍可省略 `requestId`。
+
 ## 局后上下文
 
 大厅用 `POST /plugins/games/api` 发送 `{op:'settings', contextMode:'summary'}` 修改新局默认值。有效模式为 `summary`（总结，默认并推荐）、`full`（将整局公开记录写入原会话历史）和 `off`（仅存本地）。`start` 可用同名字段指定本局模式。两个操作均兼容旧布尔字段 `keepReflection`，true 对应总结，false 对应仅本地。每次请求只传其中一个字段。
 
 设置和公开对局返回 `contextMode`。旧的 `keepReflection` 标志表示是否开启局后保留。原有对局按存档选择恢复。开局时未邀请本地 AI，实际模式固定为 `off`。完整模式保存对局时间、席位、各步公开盘面、实际选择、公开事件、桌聊原文和结果。会话按宿主的历史策略使用这些记录，存档保留整盘复盘。写入失败可以重试；主动停止分段写入后，状态为 `stopped`，此前写入的部分仍在原会话。
+
+总结与完整写入都使用截至 `settlementSeq` 的记录，包括重试或分段续写时。局后发言随原桌留存在本地复盘里。鲸鲸在原会话调用 `games_replay({})` 可列出对局，传 `{id, round}` 可查看指定回合的盘面快照、实际行动及事件。只传 `id` 默认读当前回合，已结算时读终盘所在回合，其中可包含标有 `postgame` 的局后桌聊。
+
+## 游戏页面与规则适配器
 
 每款游戏在自己的宿主标签下注册可用页面，路径如 `/plugins/games/whale-bay/table`。注册游戏后，可调用 `games.getTablePage(id)` 取得该游戏专用的桌面 HTML。进入标签时读取当前会话的对局。只有玩家明确点「开一桌」才创建新局。旧版 `/plugins/games/table` 直达链接继续可用。
 
@@ -51,10 +63,19 @@ await ctx.get('games').registerGame({ id, title }, { newGame, view, act, bot }, 
 | --- | --- |
 | newGame(seating?) | 创建初始私有规则状态。支持席位配置的游戏接收本局邀请和机器人数，随机性由子插件管理 |
 | view(state) | 当前玩家可见的棋盘、玩家、回合、骰子、排名和可用动作的 id 与 label |
+| modelView(publicView, {seat, mode})（可选） | 接收公开盘面的副本，返回可 JSON 序列化的普通对象，作为鲸鲸首次读桌的精简盘面。`seat` 为鲸鲸的席位索引，`mode` 为 `turn`、`chat`、`postgame` 或 `reflection` |
 | act(state, actionId) | 新的 state 和已经发生的 events 字符串列表。验证该状态确实允许此动作 |
 | bot(state) | 当前内置玩家选定的合法动作 id |
 
 桌游视图字段为 `board, players, current, round, rounds, finished, dice, actions, rankings`。公开对局的 `roles` 数组按席位列出本局实际操作者。人类动作须携带所见棋盘的 version；父插件复核席位和版本，持久化后才报告成功。程序重启保留骰子、购买选择和已经发生的动作。
+
+子插件可在某个合法动作上设置 `forced: true`，表示规则要求直接执行这一步。只有在鲸鲸的回合、合法动作仅此一个、该动作明确标记、桌上没有待处理的真人发言且游戏未声明任何必需能力时，父插件才跳过本次模型请求，照常调用 `act` 并在行动事件和快照上记录 `automatic: 'forced'`。单选但未标记的确认、可选操作、必需视觉回合等均沿用原有决策流程。
+
+## 鲸鲸如何读取桌面
+
+鲸鲸的临时任务以 `games_table_now({})` 首读本桌。有 `modelView` 时返回 `viewIsSummary: true` 和席位名单，父插件从原始公开盘面补入 `current, round, rounds, finished, actions`，结算时还会补入 `rankings`。精简盘面应保留选择行动所需的信息，去掉纯展示字段。省略该方法的游戏照常提供原有公开盘面，渲染、复盘和合法动作校验一律使用原始盘面。
+
+`turn`、`chat`、`postgame` 首读最近 16 条公开事件，窗口之前尚待处理的真人发言另列在 `unansweredChat`。存在更早事件时响应带 `beforeSeq`，将该值原样传给 `games_table_now({beforeSeq})` 即可读取上一页。要看本次任务的完整公开盘面，传 `{fullView: true}`。每次请求只传其中一个参数。`reflection` 首读即获得从开局到结算的完整公开事件。临时工具仅对当前任务绑定的会话与人格开放。
 
 对局 ID 与开局会话绑定。父插件传给鲸鲸的局面只包含公开信息；子插件私有随机种子及其他会话的存档不对模型开放。已选择保留的感想通过幂等的宿主经历接口写回；宿主单条经历上限 500 个 Unicode 码点，较长感想分段保存，本地保留连续原文。
 

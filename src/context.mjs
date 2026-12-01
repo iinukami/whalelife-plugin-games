@@ -15,8 +15,8 @@ function viewChanges(previous, view) {
 function transcript(match) {
   const header = { type: '对局', id: match.id, gameId: match.gameId, title: match.title,
     startedAt: match.startedAt, endedAt: match.endedAt, roles: matchRoles(match) };
-  const rows = match.events.map(({ seq, at, round, kind, seat, text }) =>
-    ({ type: '事件', seq, at, round, kind, seat, text }));
+  const rows = match.events.filter(event => event.phase !== 'postgame').map(({ seq, at, round, kind, seat, text, automatic }) =>
+    ({ type: '事件', seq, at, round, kind, seat, text, automatic }));
   let previous = {};
   for (const { seq, round, seat, action, actionId, view } of match.moves) {
     rows.push({ type: '行动', seq, round, seat, action, actionId, ...viewChanges(previous, view) });
