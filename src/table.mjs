@@ -93,8 +93,10 @@ export class Tables {
       active: match && publicMatch(match), history, busy, error, settings: this.archive.settings };
   }
   async replay(sessionId, id) { return publicMatch(await this.archive.read(sessionId, id), true); }
-  async start(sessionId, gameId, keepReflection) {
+  async start(sessionId, gameId, requestedReflection) {
     return this.serialize(async () => {
+      const keepReflection = requestedReflection === undefined ? this.archive.settings.keepReflection : requestedReflection;
+      if (typeof keepReflection !== 'boolean') throw Error('感想设置需要开或关');
       const previous = this.archive.history(sessionId)[0];
       if (previous) {
         const match = await this.archive.read(sessionId, previous.id);

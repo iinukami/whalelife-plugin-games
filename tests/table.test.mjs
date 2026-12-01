@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Readable } from 'node:stream';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Archive } from '../src/archive.mjs';
@@ -41,6 +41,25 @@ async function fixture(t) {
   const settle = async () => { while (tables.jobs.has(id)) await tables.jobs.get(id); };
   return { archive, tables, replies, id, read, settle, setFail: v => { fail = v; } };
 }
+
+test('new tables inherit the last saved reflection choice and existing tables retain theirs', async t => {
+  const f = await fixture(t);
+  const opened = async () => {
+    const archive = new Archive(f.archive.path);
+    await archive.open();
+    return archive;
+  };
+  await writeFile(join(f.archive.path, 'settings.json'), '{}');
+  assert.equal((await opened()).settings.keepReflection, true);
+  const update = f.tables.serialize(() => f.archive.configure(false));
+  const start = f.tables.start('session-b', 'whale-bay');
+  const [, id] = await Promise.all([update, start]);
+  const restored = await opened();
+  assert.equal(restored.settings.keepReflection, false);
+  assert.equal((await restored.read('session-b', id)).keepReflection, false);
+  await f.archive.configure(true);
+  assert.equal((await f.read()).keepReflection, false);
+});
 
 test('concurrent actions resolve once, archive and recovery use the same board version', async t => {
   const f = await fixture(t);

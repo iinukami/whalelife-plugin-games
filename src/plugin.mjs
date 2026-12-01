@@ -122,7 +122,7 @@ export async function apply(ctx) {
     const command = JSON.parse((await body(req, 24 * 1024)).toString('utf8'));
     switch (command?.op) {
       case 'start': {
-        const id = await tables.start(session, command.gameId, boolean(command.keepReflection));
+        const id = await tables.start(session, command.gameId, command.keepReflection);
         tables.kick(session, id);
         return { ok: true, id };
       }

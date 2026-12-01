@@ -216,7 +216,12 @@ test('isolated WhaleLife host plays a complete four-player game, reopens it and 
     const bay = initialTable.games.find(g => g.id === 'whale-bay');
     assert.equal(bay?.renderer, boardAssets[0].path, 'the game table receives the registered child renderer');
     const listing = { id: bay.id, title: bay.title, category: bay.category };
-    assert.deepEqual(await catalog(), { games: [listing], active: null, history: [], settings: { keepReflection: false } });
+    assert.deepEqual(await catalog(), { games: [listing], active: null, history: [], settings: { keepReflection: true } });
+    for (const keepReflection of [null, 'false']) {
+      const invalid = await request(api, { op: 'start', gameId: bay.id, keepReflection });
+      assert.equal(invalid.status, 400);
+    }
+    assert.equal((await catalog()).active, null);
 
     const fixture = { id: 'other-game', title: '另一款测试游戏', category: '回合游戏' };
     const controller = new AbortController();
@@ -243,9 +248,11 @@ test('isolated WhaleLife host plays a complete four-player game, reopens it and 
     await openTab(child, gamePath, 'game');
     await checkBoardAssets();
 
-    const play = async keepReflection => {
-      await post({ op: 'start', gameId: 'whale-bay', keepReflection });
+    const play = async (keepReflection, overrides = {}) => {
+      await post({ op: 'start', gameId: 'whale-bay', ...overrides });
       let board = (await read()).active;
+      assert.equal(board.keepReflection, keepReflection);
+      if (keepReflection) await post({ op: 'settings', keepReflection: false });
       assert.equal(board.view.players.length, 4);
       assert.equal(board.view.board.length, 16);
       assert.ok(!Object.hasOwn(board, 'state'), 'the UI must never receive the deterministic dice cursor');
@@ -294,7 +301,7 @@ test('isolated WhaleLife host plays a complete four-player game, reopens it and 
       else assert.ok(!replay.reflection);
       return board.id;
     };
-    const first = await play(false);
+    const first = await play(false, { keepReflection: false });
     const toolResult = await app.tools.call('games_replay', { id: first, round: 1 }, { id: session, permission: 'full' });
     assert.equal(toolResult.ok, true);
     assert.ok(toolResult.result.moves.some(move => move.seat === 1));
@@ -312,6 +319,7 @@ test('isolated WhaleLife host plays a complete four-player game, reopens it and 
     assert.ok((await read('?id=' + first)).match.finished);
     model.ordinary(false);
     await play(true);
+    assert.equal((await catalog()).settings.keepReflection, false);
     await app.runtime.events.drain();
     assert.deepEqual([...model.seen].sort(), ['chat', 'reflection', 'turn']);
     const memory = await app.memoryEngine.state(session);

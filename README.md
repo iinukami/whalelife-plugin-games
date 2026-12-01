@@ -14,7 +14,7 @@
 
 ## 聊天、感想与回看
 
-局内任务沿用当前会话的历史和人格。公开棋况和桌聊只通过当轮临时工具提供给模型。开启「带回游戏感想」时，鲸鲸在结算时写自己的感想，长短由她决定，平台将其保存为该会话可召回的经历。默认只保留本地对局。宿主启用的模型请求诊断遵循宿主自己的设置。
+局内任务沿用当前会话的历史和人格。公开棋况和桌聊只通过当轮临时工具提供给模型。「带回游戏感想」默认开启。鲸鲸在结算时写自己的感想，长短由她决定，平台将其保存为该会话可召回的经历。在大厅关闭后，此后开局的游戏只保留本地记录。每局沿用开局时的选择。宿主启用的模型请求诊断遵循宿主自己的设置。
 
 如果模型跳过读取桌面的工具，本轮拿不到桌面内容，游戏会提示重试。宿主可能保留这种失败轮次里模型自行生成的普通回复。
 
@@ -29,4 +29,4 @@ npm test
 npm run build
 ```
 
-将 `WHALELIFE_HOST` 指向 WhaleLife 宿主源码目录后，可用 `node --test tests/host-smoke.mjs tests/retention-host.mjs` 运行完整隔离验收，模型由本地测试替身提供。设置 `WHALELIFE_GAME_PACKAGE=dist/games-0.1.2.wlpkg.gz` 可让整盘测试从构建包经宿主自身的安装器加载。父插件、子插件的通信协议见 [CONTRACT.md](CONTRACT.md)。
+将 `WHALELIFE_HOST` 指向 WhaleLife 宿主源码目录后，可用 `node --test tests/host-smoke.mjs tests/retention-host.mjs` 运行完整隔离验收，模型由本地测试替身提供。设置 `WHALELIFE_GAME_PACKAGE=dist/games-0.1.3.wlpkg.gz` 可让整盘测试从构建包经宿主自身的安装器加载。父插件、子插件的通信协议见 [CONTRACT.md](CONTRACT.md)。

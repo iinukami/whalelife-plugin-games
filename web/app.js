@@ -224,7 +224,7 @@ function renderLobby() {
       copy.append(el('p','occupied','当前桌已由《' + current.title + '》占用。完成对局及结算后可以开新桌。'),
         gameLink(current.gameId,current.finished ? '查看结算' : '继续对局'));
     } else {
-      const join = button('开一桌　→','start',() => send({op:'start',gameId:game.id,keepReflection:Boolean(data.settings?.keepReflection)}));
+      const join = button('开一桌　→','start',() => send({op:'start',gameId:game.id}));
       join.disabled = !canStart();
       copy.append(join);
     }
@@ -298,7 +298,7 @@ function renderSettlement(match) {
     const choices = el('div','action-buttons');
     for (const game of games) {
       const label = games.length === 1 && game.id === match.gameId ? '再开一桌' : '开桌 · ' + game.title;
-      const restart = button(label,'primary',() => send({op:'start',gameId:game.id,keepReflection:Boolean(data.settings?.keepReflection)}));
+      const restart = button(label,'primary',() => send({op:'start',gameId:game.id}));
       restart.disabled = !canStart();
       choices.append(restart);
     }

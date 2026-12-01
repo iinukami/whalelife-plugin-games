@@ -28,12 +28,13 @@ export class Archive {
     this.path = path;
     this.directory = join(path, 'matches');
     this.entries = new Map();
-    this.settings = { keepReflection: false };
+    this.settings = { keepReflection: true };
   }
   async open() {
     await mkdir(this.directory, { recursive: true });
     try {
-      this.settings = JSON.parse(await readFile(join(this.path, 'settings.json'), 'utf8'));
+      const saved = JSON.parse(await readFile(join(this.path, 'settings.json'), 'utf8'));
+      if (Object.hasOwn(saved, 'keepReflection')) this.settings.keepReflection = saved.keepReflection === true;
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
     for (const file of await readdir(this.directory)) {
       if (!/^[a-f0-9-]{36}\.json$/.test(file)) continue;
