@@ -8,7 +8,7 @@ const dateFormat = new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', hour12: false,
 });
-const reflection = byId('keep-reflection');
+const contextSetting = byId('context-setting');
 let catalog;
 let inventory;
 let lastSnapshot;
@@ -208,6 +208,11 @@ function renderHistory() {
   byId('no-matches').textContent = query ? '没有找到匹配的对局。' : '当前会话还没有对局记录。';
 }
 
+function showContextMode(settings) {
+  const mode = settings.contextMode ?? (settings.keepReflection === false ? 'off' : 'summary');
+  for (const option of contextSetting.elements) option.checked = option.value === mode;
+}
+
 async function refresh() {
   if (reading || saving || document.hidden) return;
   reading = true;
@@ -226,11 +231,11 @@ async function refresh() {
       renderLibrary();
       renderHistory();
       renderPermissions();
-      reflection.checked = next.settings.keepReflection;
+      showContextMode(next.settings);
       lastSnapshot = snapshot;
     }
     byId('load-error').hidden = true;
-    reflection.disabled = false;
+    contextSetting.disabled = false;
   } catch {
     if (request === generation) byId('load-error').hidden = false;
   } finally {
@@ -245,7 +250,7 @@ async function savePreference(command, status, onSaved) {
   if (saving || !catalog) return;
   saving = true;
   generation++;
-  reflection.disabled = true;
+  contextSetting.disabled = true;
   const actions = byId('game-access').querySelectorAll('button');
   actions.forEach(action => { action.setAttribute('aria-disabled', 'true'); });
   status.textContent = '正在保存…';
@@ -257,22 +262,22 @@ async function savePreference(command, status, onSaved) {
     if (!response.ok || !(await response.json()).ok) throw Error();
     status.textContent = onSaved();
   } catch {
-    reflection.checked = catalog.settings.keepReflection;
+    showContextMode(catalog.settings);
     status.textContent = '未能确认保存结果，请重试。';
   } finally {
     lastSnapshot = null;
     saving = false;
-    reflection.disabled = false;
+    contextSetting.disabled = false;
     actions.forEach(action => { action.removeAttribute('aria-disabled'); });
     void refresh();
   }
 }
 
-reflection.addEventListener('change', () => {
-  const keepReflection = reflection.checked;
-  void savePreference({op: 'settings', keepReflection}, byId('setting-status'), () => {
-    catalog.settings.keepReflection = keepReflection;
-    return '设置已保存。';
+contextSetting.addEventListener('change', event => {
+  const contextMode = event.target.value;
+  void savePreference({op: 'settings', contextMode}, byId('setting-status'), () => {
+    catalog.settings.contextMode = contextMode;
+    return '已保存，从下一局生效。';
   });
 });
 

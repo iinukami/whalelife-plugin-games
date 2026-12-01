@@ -222,7 +222,7 @@ async function refresh() {
 async function send(command) {
   if (mutation) return false;
   mutation = true;
-  if (command.op === 'settings') pendingSetting = command.keepReflection;
+  if (command.op === 'settings') pendingSetting = command.contextMode;
   ++requestNumber;
   notice('');
   render();
@@ -274,8 +274,8 @@ function renderLobby() {
   const games = childGame ? data.games.filter(game => game.id === childGame) : data.games;
   $('global-setting').hidden = Boolean(childGame);
   $('lobby-title').textContent = childGame ? '游戏开桌' : '游戏大厅';
-  $('keep-reflection').checked = pendingSetting ?? Boolean(data.settings?.keepReflection);
-  $('keep-reflection').disabled = mutation;
+  $('context-mode').value = pendingSetting ?? contextModeOf(data.settings);
+  $('context-mode').disabled = mutation;
   if (!games.length) {
     root.append(el('p','empty',childGame ? '这款游戏暂时未启用。请在插件管理中查看其状态。' : '还没有可用的游戏。请在插件管理中启用游戏子插件。'));
     return;
@@ -307,8 +307,12 @@ function playerName(match, seat) {
   return match.view?.players?.[seat]?.name || '系统';
 }
 
+function contextModeOf(record) {
+  return record?.contextMode ?? (record?.keepReflection === false ? 'off' : 'summary');
+}
+
 function settled(match) {
-  return match.finished && (!match.keepReflection || match.reflectionStatus === 'saved');
+  return match.finished && (contextModeOf(match) === 'off' || ['saved','stopped'].includes(match.reflectionStatus));
 }
 
 function canStart() {
@@ -347,6 +351,23 @@ function renderChat(match) {
   if (audioCapture && ($('hearing').hidden || audioCapture.id !== match.id)) cancelAudio();
 }
 
+function showRetainedContext(root, match, busy) {
+  const mode = contextModeOf(match);
+  if (mode === 'off') {
+    root.append(el('p','muted','本局记录仅保存在本地。'));
+    return;
+  }
+  const full = mode === 'full';
+  const label = full ? '完整游戏上下文' : '局后总结';
+  root.append(el('h3','',label));
+  if (!full && match.reflection) root.append(el('p','reflection',match.reflection));
+  if (match.reflectionStatus === 'saved') root.append(el('p','muted','已带回开局时的会话。'));
+  else if (match.reflectionStatus === 'stopped') root.append(el('p','muted','已停止写入。此前写入的部分保留在会话中。'));
+  else if (busy) root.append(el('p','muted',full || match.reflection ? '正在写入会话…' : '鲸鲸正在写总结…'));
+  else if (match.reflectionStatus === 'writing') root.append(el('p','muted','尚未写完，可在游戏桌重试。'));
+  else root.append(el('p','muted',label + '尚未写入会话。'));
+}
+
 function renderSettlement(match) {
   const result = $('settlement');
   result.replaceChildren();
@@ -354,18 +375,19 @@ function renderSettlement(match) {
   const outcome = el('div');
   drawGame(match,'renderRanking',{root:outcome});
   result.append(outcome);
-  if (match.reflection) result.append(el('h3','','鲸鲸的感想'),el('p','reflection',match.reflection));
-  else if (match.keepReflection) result.append(el('p','muted',data.busy ? '鲸鲸正在写感想…' : '感想尚未写回。'));
+  showRetainedContext(result, match, data.busy);
   const games = data.games.filter(game => !childGame || game.id === childGame);
   if (games.length) {
-    const nextSetting = el('label','next-setting');
-    const keep = el('input');
-    keep.type = 'checkbox';
-    keep.checked = pendingSetting ?? Boolean(data.settings?.keepReflection);
-    keep.disabled = mutation;
-    keep.addEventListener('change',() => send({op:'settings',keepReflection:keep.checked}));
-    nextSetting.append(keep,document.createTextNode('下一局带回游戏感想'));
-    if (!childGame) result.append(nextSetting);
+    if (!childGame) {
+      const nextSetting = el('label','next-setting','下一局带回会话的内容');
+      const select = $('context-mode').cloneNode(true);
+      select.removeAttribute('id');
+      select.value = pendingSetting ?? contextModeOf(data.settings);
+      select.disabled = mutation;
+      select.addEventListener('change',() => send({op:'settings',contextMode:select.value}));
+      nextSetting.append(select);
+      result.append(nextSetting);
+    }
     for (const game of games) {
       const label = games.length === 1 && game.id === match.gameId ? '再开一桌' : '开桌 · ' + game.title;
       result.append(startForm(game,label,'primary'));
@@ -410,10 +432,13 @@ function renderTable(match) {
     const retry = button('重试','quiet',() => send({op:'retry',id:match.id}));
     retry.disabled = mutation || data.busy;
     actions.append(el('span','error',data.error),retry);
-    if (match.finished && match.keepReflection && match.reflectionStatus === 'pending') {
-      const skip = button('仅留本地，结束此局','quiet',() => send({op:'skipReflection',id:match.id}));
+    const mode = contextModeOf(match);
+    const partial = mode === 'full' && match.reflectionStatus === 'writing';
+    if (match.finished && mode !== 'off' && (match.reflectionStatus === 'pending' || partial)) {
+      const skip = button(partial ? '停止继续写入' : '仅留本地，结束此局','quiet',() => send({op:'skipReflection',id:match.id}));
       skip.disabled = mutation || data.busy;
       actions.append(skip);
+      if (partial) actions.append(el('small','muted','停止后，已写入的部分会保留在会话中。'));
     }
   }
   renderSettlement(match);
@@ -455,8 +480,8 @@ function renderReplay(match) {
   root.dataset.match = match.id;
   root.replaceChildren();
   root.append(el('h2','',match.title),el('p','muted',dateText(match.startedAt) + ' · ' + (match.finished ? '已结算' : '进行中')));
-  if (match.reflection) root.append(el('h3','','鲸鲸的感想'),el('p','reflection',match.reflection));
   if (match.finished) {
+    showRetainedContext(root, match, false);
     const outcome = el('div');
     drawGame(match,'renderRanking',{root:outcome});
     root.append(outcome);
@@ -507,7 +532,7 @@ $('play-tab').addEventListener('click',() => { screen = 'play'; ++replayRequest;
 $('history-tab').addEventListener('click',() => { cancelAudio(); screen = 'history'; replayMatch = null; ++replayRequest; render(); });
 $('back-list').addEventListener('click',() => { replayMatch = null; ++replayRequest; render(); });
 $('history-filter').addEventListener('input',renderHistory);
-$('keep-reflection').addEventListener('change',() => send({op:'settings',keepReflection:$('keep-reflection').checked}));
+$('context-mode').addEventListener('change',event => send({op:'settings',contextMode:event.target.value}));
 $('chat-form').addEventListener('submit',async e => {
   e.preventDefault();
   const input = $('chat-input');

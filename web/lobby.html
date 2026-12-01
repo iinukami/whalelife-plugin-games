@@ -38,10 +38,13 @@
       <p class="empty" id="no-matches" hidden></p>
     </section>
     <section id="settings-panel" aria-label="平台设置" hidden>
-      <label class="setting">
-        <span><strong>带回游戏感想</strong><small>默认开启。鲸鲸受邀参局时，会在结算后把感想带回当前 WhaleLife 会话。更改从下一局生效。</small></span>
-        <input id="keep-reflection" type="checkbox" disabled>
-      </label>
+      <fieldset class="context-setting" id="context-setting" disabled aria-describedby="context-help">
+        <legend>局后带回会话的内容</legend>
+        <p id="context-help">从下一局生效。鲸鲸受邀参局时，按以下方式把对局经历带回开局时的会话。</p>
+        <label><input type="radio" name="context-mode" value="summary" checked><span><strong>总结（推荐）</strong><small>由鲸鲸写下自己的局后感想。</small></span></label>
+        <label><input type="radio" name="context-mode" value="full"><span><strong>完整游戏上下文</strong><small>带回整局的公开盘面、行动和桌聊。长对局会分段写入，每段都会调用模型。</small></span></label>
+        <label><input type="radio" name="context-mode" value="off"><span><strong>仅保存在本地</strong><small>对局只留在历史记录里，供日后复盘。</small></span></label>
+      </fieldset>
       <p id="setting-status" role="status"></p>
       <section aria-labelledby="access-heading">
         <h2 id="access-heading">游戏接入授权</h2>

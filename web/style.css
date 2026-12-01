@@ -66,7 +66,7 @@ a.start:focus-visible { outline:3px solid #f6de91; outline-offset:3px }
 .seat-controls input[type=number] { width:4.5rem; padding:.35rem .5rem; font:inherit; color:var(--ink); background:var(--paper); border:1px solid var(--line); border-radius:6px }
 .table-start .occupied { margin:0 }
 #settlement .table-start { margin-top:1rem }
-.setting { display:flex; align-items:flex-start; gap:.8rem; padding:1rem 1.2rem; width:fit-content }
+.setting { display:flex; flex-wrap:wrap; align-items:center; gap:.8rem; padding:1rem 1.2rem; width:fit-content }
 input[type=checkbox] { width:1.12rem; height:1.12rem; accent-color:var(--harbor) }
 .setting strong,.setting small { display:block }
 .setting small { color:var(--muted); line-height:1.55; margin-top:.22rem }
@@ -108,7 +108,7 @@ textarea { width:100%; resize:vertical; max-height:140px; min-height:48px; line-
 .hearing-actions { display:flex; flex-wrap:wrap; gap:.3rem }
 .audio-button { background:#f8f7ef; border:1px solid var(--line); border-radius:5px; padding:.25rem .5rem; font-size:.76rem }
 #audio-status { display:block; color:var(--muted); font-size:.72rem; margin-top:.22rem }
-.next-setting { display:flex; align-items:center; gap:.45rem; margin:.8rem 0; font-size:.85rem }
+.next-setting { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem; margin:.8rem 0; font-size:.85rem }
 .replay-board { max-width:570px; margin:1rem 0 }
 .filter-label select { max-width:100%; font-size:.85rem }
 .selected-event { background:#f5ebce; border-radius:4px; padding:.2rem .4rem }

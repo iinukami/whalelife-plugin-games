@@ -9,6 +9,7 @@ import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fixtureInfo } from './fixtures/table-adapter.mjs';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
 const scratch = resolve(project, '.artifacts', 'tests');
@@ -21,13 +22,30 @@ const reflection = '我记得在码头开店的这晚，掷骰时还一起聊起
 async function installProgram(target) {
   // The test instance receives only program sources, never the user's local
   // archives, configuration, installed plugins or instance credentials.
-  for (const name of ['index.ts', 'plugin.yaml', 'src', 'web', 'sub/whale-bay/index.ts',
-    'sub/whale-bay/plugin.yaml', 'sub/whale-bay/plugin.mjs', 'sub/whale-bay/engine.mjs',
-    'sub/whale-bay/web/board.js', 'sub/whale-bay/web/board.css']) {
+  for (const name of ['index.ts', 'plugin.yaml', 'src', 'web']) {
     const installed = join(target, name);
     await mkdir(dirname(installed), { recursive: true });
     await cp(join(project, name), installed, { recursive: true });
   }
+}
+
+// Install only into the disposable test host. The production package can contain zero games.
+async function installFixture(parent) {
+  const dir = join(parent, 'sub', fixtureInfo.id);
+  await mkdir(dir, { recursive: true });
+  await cp(new URL('./fixtures/table-adapter.mjs', import.meta.url), join(dir, 'adapter.mjs'));
+  await writeFile(join(dir, 'plugin.yaml'), [
+    'id: test-table', 'name: 对局测试夹具', 'version: 1.0.0', 'apiVersion: "1.0.0"',
+    'description: Offline protocol fixture', 'depends: [games]', '',
+  ].join('\n'));
+  await writeFile(join(dir, 'index.ts'), `import {adapter, fixtureInfo} from './adapter.mjs';
+export async function apply(ctx) {
+  const games = ctx.get('games');
+  await games.registerGame(fixtureInfo, adapter, ctx.signal);
+  const html = await games.getTablePage(fixtureInfo.id);
+  ctx.web.page('/plugins/games/test-table/table', (_req, res) => res.end(html),
+    {title: fixtureInfo.title, settings: true, navigation: true});
+}`);
 }
 
 function reply(text = '', toolCalls = []) {
@@ -101,7 +119,7 @@ async function checkGameAccess({ app, origin, api, request, catalog, post, wait,
     assert.equal((await request(api,start)).status,400);
     assert.equal((await request(api,permission(true))).status,400);
     assert.equal((await request(api,permission(true,'input'))).status,400);
-    assert.equal((await request(api,{...permission(true),gameId:'whale-bay'})).status,400);
+    assert.equal((await request(api,{...permission(true),gameId:fixtureInfo.id})).status,400);
     const unauthenticated = await fetch(origin + api, {method:'POST', headers:{'Content-Type':'application/json'},
       body:JSON.stringify(permission(true))});
     assert.equal(unauthenticated.status,401);
@@ -215,16 +233,17 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
       await installOfficialFiles(root, spec);
       assert.equal((await inspectOfficialFiles(root, spec)).state, 'installed');
     } else await installProgram(join(root, 'plugins', 'games'));
+    await installFixture(join(root, 'plugins', 'games'));
     await mkdir(join(root, 'config'));
     await writeFile(join(root, 'config', 'config.json'), JSON.stringify({
       log: { level: 'warn' }, web: { host: '127.0.0.1', port: 0 },
       providers: [{ id: 'fixture', base_url: 'http://127.0.0.1:1/v1' }],
       models: [{ id: 'chat', provider: 'fixture', model: 'fixture', type: 'chat', enabled: true, context_window: 96000 }],
       model_bindings: { chat: 'chat' }, personas: { test: { name: '鲸鲸', file: 'fixture.md', permission: 'full' } },
-      channels: { web: { persona: 'test', permission: 'full' } }, memory: { root: 'memory', budget_tokens: 6000 },
+      channels: { web: { persona: 'test', permission: 'full' } }, memory: { root: 'memory' },
     }));
     app = await boot(root);
-    const child = 'games/whale-bay';
+    const child = 'games/' + fixtureInfo.id;
     for (const id of ['games', child]) {
       const entry = app.runtime.records.get(id);
       assert.equal(entry?.status, 'active', id + ': ' + entry?.error);
@@ -246,27 +265,13 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
       method: body ? 'POST' : 'GET', ...(body ? { body: JSON.stringify(body) } : {}),
     });
     const lobbyPath = '/plugins/games/lobby';
-    const gamePath = '/plugins/games/whale-bay/table';
+    const gamePath = '/plugins/games/' + fixtureInfo.id + '/table';
     const api = '/plugins/games/api';
     const catalogPath = '/plugins/games/catalog';
     const catalog = async () => {
       const response = await request(catalogPath, undefined, lobbyPath);
       assert.equal(response.status, 200);
       return response.json();
-    };
-    const boardAssets = [
-      { file: 'board.js', path: '/plugins/games/whale-bay/board.js', mime: /javascript/u },
-      { file: 'board.css', path: '/plugins/games/whale-bay/board.css', mime: /text\/css/u },
-    ];
-    const checkBoardAssets = async () => {
-      for (const asset of boardAssets) {
-        const response = await request(asset.path);
-        assert.equal(response.status, 200, asset.path);
-        assert.match(response.headers.get('content-type'), asset.mime);
-        const expected = await readFile(join(root, 'plugins/games/sub/whale-bay/web', asset.file));
-        assert.ok(expected.length > 0);
-        assert.deepEqual(Buffer.from(await response.arrayBuffer()), expected, asset.path);
-      }
     };
     const hostStatus = async () => (await request('/api/status')).json();
     const renderOwner = (status, id) => extensionPage({ state: { status, page: pluginKey(id) } }).render();
@@ -282,10 +287,10 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
       assert.equal(response.status, 200);
       const html = await response.text();
       assert.ok(html.includes('data-entry="' + entry + '"'));
-      if (entry === 'game') assert.ok(html.includes('data-game="whale-bay"'));
+      if (entry === 'game') assert.ok(html.includes('data-game="' + fixtureInfo.id + '"'));
       const isLobby = entry === 'lobby';
       if (isLobby) {
-        assert.doesNotMatch(html, /\bid="(?:table|board|chat-form|actions)"|\/plugins\/games\/(?:app\.js|whale-bay\/)|鲸湾开店/u,
+        assert.doesNotMatch(html, /\bid="(?:table|board|chat-form|actions)"|\/plugins\/games\/(?:app\.js|test-table\/)/u,
           'the parent owns its document and never embeds a running table or a particular game');
       }
       for (const [tag, attribute, expected, mime] of [
@@ -302,13 +307,11 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
       }
       return frame[1];
     };
-    for (const path of [lobbyPath, lobbyPath + '.js', lobbyPath + '.css', catalogPath, gamePath,
-      ...boardAssets.map(asset => asset.path)]) {
+    for (const path of [lobbyPath, lobbyPath + '.js', lobbyPath + '.css', catalogPath, gamePath]) {
       assert.equal((await fetch(origin + path)).status, 401);
     }
     await openTab('games', lobbyPath, 'lobby');
     await openTab(child, gamePath, 'game');
-    await checkBoardAssets();
     const legacy = await request('/plugins/games/table');
     assert.equal(legacy.status, 200);
     const read = async (query = '', pagePath) => {
@@ -334,18 +337,21 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     };
     const initialTable = await read();
     assert.equal(initialTable.hearing, false, 'the complete game remains available without an audio plugin');
-    const bay = initialTable.games.find(g => g.id === 'whale-bay');
-    assert.equal(bay?.renderer, boardAssets[0].path, 'the game table receives the registered child renderer');
-    assert.equal(bay.seating.botCount.max, 8);
-    const listing = { id: bay.id, title: bay.title, category: bay.category };
-    assert.deepEqual(await catalog(), { games: [listing], active: null, history: [], settings: { keepReflection: true },
+    const game = initialTable.games.find(g => g.id === fixtureInfo.id);
+    assert.deepEqual(game.seating, fixtureInfo.seating);
+    const listing = { id: game.id, title: game.title, category: game.category };
+    assert.deepEqual(await catalog(), { games: [listing], active: null, history: [], settings: { keepReflection: true, contextMode: 'summary' },
       access: { games: [], hearing: { providerId:'vision', providerName:'视听理解', available:false } } });
     for (const keepReflection of [null, 'false']) {
-      const invalid = await request(api, { op: 'start', gameId: bay.id, keepReflection });
+      const invalid = await request(api, { op: 'start', gameId: game.id, keepReflection });
       assert.equal(invalid.status, 400);
     }
+    for (const invalid of [{contextMode:'all'}, {contextMode:null}, {contextMode:'full', keepReflection:false}]) {
+      assert.equal((await request(api, {op:'settings', ...invalid})).status, 400);
+      assert.equal((await request(api, {op:'start', gameId:game.id, ...invalid})).status, 400);
+    }
     for (const seating of [{inviteWhale:'false'}, {inviteWhale:false, botCount:9}]) {
-      const invalid = await request(api, {op:'start',gameId:bay.id,seating});
+      const invalid = await request(api, {op:'start',gameId:game.id,seating});
       assert.equal(invalid.status,400);
     }
     assert.equal((await catalog()).active, null);
@@ -368,23 +374,23 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     assert.equal(stopped.pluginPages.some(page => page.owner === child), false);
     assert.doesNotMatch(renderOwner(stopped, child), /<iframe\b/u);
     assert.equal((await request(gamePath)).status, 404);
-    for (const asset of boardAssets) assert.equal((await request(asset.path)).status, 404, asset.path);
     await openTab('games', lobbyPath, 'lobby');
     await app.runtime.action(child, 'start');
-    await wait(snapshot => snapshot.games.some(g => g.id === 'whale-bay'));
+    await wait(snapshot => snapshot.games.some(g => g.id === fixtureInfo.id));
     await openTab(child, gamePath, 'game');
-    await checkBoardAssets();
 
-    await playWithoutWhale({app,gameId:bay.id,post,read,wait});
+    await post({op:'settings', contextMode:'full'});
+    await playWithoutWhale({app,gameId:game.id,post,read,wait});
+    await post({op:'settings', contextMode:'summary'});
     const play = async (keepReflection, overrides = {}) => {
-      await post({ op: 'start', gameId: 'whale-bay', seating:{inviteWhale:true,botCount:2}, ...overrides });
+      await post({ op: 'start', gameId: game.id, seating:{inviteWhale:true,botCount:2}, ...overrides });
       let board = (await read()).active;
       assert.deepEqual(board.roles, ['human','whale','bot','bot']);
       assert.equal(board.keepReflection, keepReflection);
       if (keepReflection) await post({ op: 'settings', keepReflection: false });
       assert.equal(board.view.players.length, 4);
-      assert.equal(board.view.board.length, 16);
-      assert.ok(!Object.hasOwn(board, 'state'), 'the UI must never receive the deterministic dice cursor');
+      assert.deepEqual(board.view.board, ['公开盘面步骤0']);
+      assert.ok(!Object.hasOwn(board, 'state'), 'the UI must never receive the private adapter state');
       if (!keepReflection) {
         // Start the match on the real host, select the other tab, switch back,
         // then reload the game page. Only the game page requests the live board.
@@ -421,7 +427,7 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
       assert.ok(!JSON.stringify(menu).includes(playerChat) && !JSON.stringify(menu).includes(whaleChat),
         'the catalog contains only history summaries');
       const replay = (await read('?id=' + board.id, lobbyPath)).match;
-      assert.equal(replay.view.round, 10);
+      assert.equal(replay.view.round, 2);
       assert.equal(replay.view.rankings.length, 4);
       assert.ok(done.history.some(item => item.id === board.id));
       assert.ok(replay.events.some(e => e.text?.includes(playerChat)));
@@ -459,5 +465,58 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     const saved = JSON.stringify(memory);
     assert.ok(!saved.includes(playerChat));
     assert.ok(!saved.includes(whaleChat));
+    // Use the installed parent HTTP routes. Observe the prompt sent by the host on an
+    // unrelated ordinary chat, without invoking the replay tool or searching episodes.
+    const startMarker = '桌聊首条-白云电台';
+    const endMarker = '桌聊末条-晚风合影';
+    const other = await app.sessions.create('另一张桌的会话');
+    const fullTexts = [];
+    app.llm.chat = async request => {
+      const latest = request.messages.at(-1);
+      if (latest.role === 'tool' || String(latest.content).includes('这是游戏平台发起的一次临时任务')) {
+        return model.chat(request);
+      }
+      fullTexts.push(request.messages);
+      return reply('收到。');
+    };
+    await post({op:'settings', contextMode:'full'});
+    await post({op:'start', gameId:game.id, seating:{inviteWhale:true, botCount:0}});
+    const fullId = (await read()).active.id;
+    await post({op:'chat', id:fullId, text:startMarker});
+    await wait(s => !s.busy && s.active.events.some(e => e.text === whaleChat));
+    // Exceed a single host enqueue. Both ends and the intervening Unicode text must survive.
+    const longChats = Array.from({length:9}, (_, i) => '夹具长消息' + i + ' ' + '记录🐳'.repeat(450));
+    for (const text of longChats) {
+      await post({op:'chat', id:fullId, text});
+      await wait(s => !s.busy);
+    }
+    async function advanceRound() {
+      const before = (await read()).active;
+      await post({op:'action', id:fullId, version:before.version, action:before.view.actions[0].id});
+      return wait(s => !s.busy && (s.active.finished || s.active.view.current === 0));
+    }
+    await advanceRound();
+    await post({op:'chat', id:fullId, text:endMarker});
+    await wait(s => !s.busy);
+    await post({op:'settings', contextMode:'off'});
+    const full = (await advanceRound()).active;
+    assert.equal(full.contextMode, 'full');
+    assert.equal(full.reflectionStatus, 'saved');
+    const archive = (await read('?id=' + fullId)).match;
+    assert.equal(archive.moves.length, 5);
+    await app.runtime.action('games','reload');
+    await app.sessions.chat(session, '接着聊今天的安排吧。', () => {});
+    const nextContext = JSON.stringify(fullTexts.at(-1));
+    for (const marker of [startMarker, endMarker, whaleChat, ...archive.moves.map(move => move.view.board[0]),
+      ...archive.events.filter(e => e.kind === 'action').map(e => e.text)]) {
+      assert.ok(nextContext.includes(marker), 'ordinary chat missing public table detail: ' + marker);
+    }
+    for (let i = 0; i < longChats.length; i++) assert.ok(nextContext.includes('夹具长消息' + i + ' '));
+    assert.ok(nextContext.indexOf(startMarker) < nextContext.indexOf(endMarker));
+    assert.ok(!nextContext.includes('仅适配器可见的夹具种子'));
+    assert.ok(!nextContext.includes('没有邀请鲸鲸的桌聊'));
+    await app.sessions.chat(other, '接着聊今天的安排吧。', () => {});
+    const otherContext = JSON.stringify(fullTexts.at(-1));
+    assert.ok(!otherContext.includes(startMarker) && !otherContext.includes(endMarker));
     await checkGameAccess({app,origin,api,request,catalog,post,wait,session});
 });

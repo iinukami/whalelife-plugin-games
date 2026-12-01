@@ -7,6 +7,16 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
+export function contextMode(value) {
+  if (typeof value === 'boolean') return value ? 'summary' : 'off';
+  if (value === 'off' || value === 'summary' || value === 'full') return value;
+  throw Error('请选择有效的游戏上下文保留方式');
+}
+
+function settingsFor(mode) {
+  return { contextMode: mode, keepReflection: mode !== 'off' };
+}
+
 async function atomicWrite(file, value) {
   const temporary = file + '.' + randomUUID() + '.tmp';
   try {
@@ -29,13 +39,14 @@ export class Archive {
     this.directory = join(path, 'matches');
     this.entries = new Map();
     this.grants = new Set();
-    this.settings = { keepReflection: true };
+    this.settings = settingsFor('summary');
   }
   async open() {
     await mkdir(this.directory, { recursive: true });
     try {
       const saved = JSON.parse(await readFile(join(this.path, 'settings.json'), 'utf8'));
-      if (Object.hasOwn(saved, 'keepReflection')) this.settings.keepReflection = saved.keepReflection === true;
+      if (Object.hasOwn(saved, 'contextMode')) this.settings = settingsFor(contextMode(saved.contextMode));
+      else if (Object.hasOwn(saved, 'keepReflection')) this.settings = settingsFor(contextMode(saved.keepReflection === true));
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
     try {
       const saved = JSON.parse(await readFile(join(this.path, 'permissions.json'), 'utf8'));
@@ -63,15 +74,18 @@ export class Archive {
   }
   async read(sessionId, id) {
     if (!id || this.entries.get(id)?.sessionId !== sessionId) throw Error('当前会话中找不到这盘游戏');
-    return JSON.parse(await readFile(join(this.directory, id + '.json'), 'utf8'));
+    const match = JSON.parse(await readFile(join(this.directory, id + '.json'), 'utf8'));
+    match.contextMode ??= contextMode(match.keepReflection === true);
+    return match;
   }
   async save(match) {
     await atomicWrite(join(this.directory, match.id + '.json'), match);
     this.index(match);
   }
-  async configure(keepReflection) {
-    await atomicWrite(join(this.path, 'settings.json'), { keepReflection });
-    this.settings = { keepReflection };
+  async configure(value) {
+    const settings = settingsFor(contextMode(value));
+    await atomicWrite(join(this.path, 'settings.json'), settings);
+    this.settings = settings;
   }
   async setGrant(key, allowed) {
     if (this.grants.has(key) === allowed) return;

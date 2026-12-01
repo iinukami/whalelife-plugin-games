@@ -3,7 +3,7 @@
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import assert from 'node:assert/strict';
@@ -13,17 +13,24 @@ const version = JSON.parse(await readFile(new URL('package.json', root), 'utf8')
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const paths = ['index.ts', 'plugin.yaml', 'README.md', 'CONTRACT.md', 'LICENSE', 'LICENSE-ADDITIONAL',
   'NOTICE.md', 'THIRD_PARTY_NOTICES.md', 'src/archive.mjs', 'src/table.mjs', 'src/plugin.mjs', 'src/whale.mjs',
-  'src/access.mjs', 'src/frame.mjs', 'src/seating.mjs',
+  'src/access.mjs', 'src/frame.mjs', 'src/seating.mjs', 'src/context.mjs',
   'web/index.html', 'web/style.css', 'web/app.js', 'web/lobby.html', 'web/lobby.css', 'web/lobby.js'];
-const bundled = 'sub/whale-bay/';
-const childFiles = JSON.parse(await readFile(new URL(bundled + 'package-files.json', root), 'utf8'));
-for (const file of childFiles) {
-  assert.ok(typeof file === 'string' && file.split('/').every(part =>
-    /^[a-z0-9][a-z0-9_.-]*$/i.test(part) && !['data', 'config', 'logs', 'tests', 'test', 'node_modules'].includes(part.toLowerCase())));
-  assert.ok(!paths.includes(bundled + file));
-  paths.push(bundled + file);
+const children = await readdir(new URL('sub/', root), { withFileTypes: true }).catch(error => {
+  if (error.code === 'ENOENT') return [];
+  throw error;
+});
+for (const entry of children.filter(entry => entry.isDirectory()).sort((a, b) => a.name.localeCompare(b.name))) {
+  assert.match(entry.name, /^[a-z0-9][a-z0-9-]{0,63}$/);
+  const bundled = 'sub/' + entry.name + '/';
+  const childFiles = JSON.parse(await readFile(new URL(bundled + 'package-files.json', root), 'utf8'));
+  for (const file of childFiles) {
+    assert.ok(typeof file === 'string' && file.split('/').every(part =>
+      /^[a-z0-9][a-z0-9_.-]*$/i.test(part) && !['data', 'config', 'logs', 'tests', 'test', 'node_modules'].includes(part.toLowerCase())));
+    assert.ok(!paths.includes(bundled + file));
+    paths.push(bundled + file);
+  }
+  assert.ok(paths.includes(bundled + 'plugin.yaml') && paths.includes(bundled + 'index.ts'));
 }
-assert.ok(paths.includes(bundled + 'plugin.yaml') && paths.includes(bundled + 'index.ts'));
 const content = new Map();
 for (const path of paths) content.set(path, await readFile(new URL(path, root)));
 assert.equal(/^version: ([^\s]+)$/m.exec(content.get('plugin.yaml').toString())?.[1], version);

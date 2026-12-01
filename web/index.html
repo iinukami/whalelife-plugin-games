@@ -25,7 +25,14 @@
     <section id="lobby" aria-labelledby="lobby-title" hidden>
       <div class="lobby-heading"><h1 id="lobby-title">游戏大厅</h1></div>
       <div id="games"></div>
-      <label id="global-setting" class="setting"><input id="keep-reflection" type="checkbox"><span><strong>带回游戏感想</strong><small>散桌后，让鲸鲸把自己的感想带回这次 WhaleLife 会话。对局记录会保存在本地。</small></span></label>
+      <label id="global-setting" class="setting">
+        <span><strong>局后带回会话的内容</strong><small>从下一局生效，适用于鲸鲸受邀参加的对局。</small></span>
+        <select id="context-mode">
+          <option value="summary">总结（推荐）</option>
+          <option value="full">完整游戏上下文</option>
+          <option value="off">仅保存在本地</option>
+        </select>
+      </label>
     </section>
     <section id="table" aria-labelledby="table-title" hidden>
       <div class="table-heading"><div><p class="eyebrow">当前游戏</p><h1 id="table-title">游戏桌</h1></div><div class="round-label" id="round-label"></div></div>

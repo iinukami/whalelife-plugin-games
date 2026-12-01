@@ -8,6 +8,7 @@ import { Archive } from './archive.mjs';
 import { GameAccess } from './access.mjs';
 import { Tables } from './table.mjs';
 import { createWhale } from './whale.mjs';
+import { createFullContextWriter } from './context.mjs';
 
 const base = '/plugins/games/';
 async function body(req, limit) {
@@ -27,9 +28,15 @@ function send(res, code, value) {
   res.setHeader('Cache-Control', 'no-store');
   res.end(JSON.stringify(value));
 }
-function boolean(value) {
-  if (typeof value !== 'boolean') throw Error('感想设置需要开或关');
-  return value;
+function requestedMode(command) {
+  if (Object.hasOwn(command, 'contextMode')) {
+    if (typeof command.contextMode !== 'string' || Object.hasOwn(command, 'keepReflection')) {
+      throw Error('请使用一种有效的游戏上下文设置');
+    }
+    return command.contextMode;
+  }
+  if (Object.hasOwn(command, 'keepReflection') && typeof command.keepReflection !== 'boolean') throw Error('感想设置需要开或关');
+  return command.keepReflection;
 }
 function jsonRoute(handler) {
   return async (req, res, context) => {
@@ -81,7 +88,7 @@ export async function apply(ctx) {
         event_id: entry.event_id + '-' + (i + 1),
         text: (parts > 1 ? '（' + (i + 1) + '/' + parts + '）' : '') + content });
     }
-  }, ctx.signal, access);
+  }, ctx.signal, access, createFullContextWriter(ctx));
   ctx.provide('games', {
     registerGame: (info, adapter, signal) => tables.registerGame(info, adapter, signal),
     getTablePage(id) {
@@ -131,12 +138,12 @@ export async function apply(ctx) {
     const command = JSON.parse((await body(req, 24 * 1024)).toString('utf8'));
     switch (command?.op) {
       case 'start': {
-        const id = await tables.start(session, command.gameId, command.keepReflection, command.seating);
+        const id = await tables.start(session, command.gameId, requestedMode(command), command.seating);
         tables.kick(session, id);
         return { ok: true, id };
       }
       case 'settings':
-        await tables.serialize(() => archive.configure(boolean(command.keepReflection)));
+        await tables.serialize(() => archive.configure(requestedMode(command)));
         break;
       case 'permission':
         await tables.serialize(() => access.set(tables.games, command.gameId, command.capability, command.allowed));

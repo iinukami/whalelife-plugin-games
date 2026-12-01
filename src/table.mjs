@@ -4,6 +4,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { gameCapabilities, GameAccess } from './access.mjs';
+import { contextMode } from './archive.mjs';
 import { matchRoles, newRoster, seatedView, seatingChoice, seatingSpec } from './seating.mjs';
 
 function publicMatch(match, replay = false) {
@@ -17,8 +18,8 @@ function note(match, kind, seat, text) {
     round: match.view.round, kind, seat, text });
 }
 
-function snapshot(match, seat, action, round) {
-  match.moves.push({ seq: match.events.length, round, seat, action, view: match.view });
+function snapshot(match, seat, action, round, actionId) {
+  match.moves.push({ seq: match.events.length, round, seat, action, actionId, view: match.view });
 }
 
 function latestChat(match) {
@@ -32,17 +33,19 @@ function nextTask(match) {
   if (!roles.includes('whale')) return null;
   if (!match.finished && roles[match.view.current] === 'whale') return 'turn';
   if (!match.finished && latestChat(match) > match.seenChat) return 'chat';
-  if (match.finished && match.keepReflection && match.reflectionStatus !== 'saved') {
+  if (match.finished && match.keepReflection && !['saved', 'stopped'].includes(match.reflectionStatus)) {
+    if (match.contextMode === 'full') return 'full';
     return match.reflection ? 'remember' : 'reflection';
   }
   return null;
 }
 
 export class Tables {
-  constructor(archive, whale, remember, signal, access = new GameAccess(archive, () => undefined, false)) {
+  constructor(archive, whale, remember, signal, access = new GameAccess(archive, () => undefined, false), writeFullContext) {
     this.archive = archive;
     this.whale = whale;
     this.remember = remember;
+    this.writeFullContext = writeFullContext;
     this.signal = signal;
     this.access = access;
     this.games = new Map();
@@ -103,14 +106,13 @@ export class Tables {
       active: match && publicMatch(match), history, busy, error, settings: this.archive.settings };
   }
   async replay(sessionId, id) { return publicMatch(await this.archive.read(sessionId, id), true); }
-  async start(sessionId, gameId, requestedReflection, seating) {
+  async start(sessionId, gameId, requestedMode, seating) {
     return this.serialize(async () => {
-      const reflection = requestedReflection === undefined ? this.archive.settings.keepReflection : requestedReflection;
-      if (typeof reflection !== 'boolean') throw Error('感想设置需要开或关');
+      const mode = contextMode(requestedMode === undefined ? this.archive.settings.contextMode : requestedMode);
       const previous = this.archive.history(sessionId)[0];
       if (previous) {
         const match = await this.archive.read(sessionId, previous.id);
-        if (!match.finished || nextTask(match)) throw Error('请先完成当前对局及局后感想');
+        if (!match.finished || nextTask(match)) throw Error('请先完成当前对局及局后记录');
       }
       const game = this.game(gameId);
       const choice = seatingChoice(game.seating, seating);
@@ -122,11 +124,13 @@ export class Tables {
       const legacyLocalControl = !game.seating && !choice.inviteWhale;
       const view = seatedView(initial, roles, legacyLocalControl);
       game.signal.throwIfAborted();
-      const keepReflection = choice.inviteWhale && reflection;
+      const effectiveMode = choice.inviteWhale ? mode : 'off';
+      const keepReflection = effectiveMode !== 'off';
       const match = { id: randomUUID(), sessionId, gameId, title: game.title,
         startedAt: new Date().toISOString(), state, view, roles, legacyLocalControl, version: 1, events: [], moves: [],
-        keepReflection, reflectionStatus: keepReflection ? 'pending' : 'off',
+        contextMode: effectiveMode, keepReflection, reflectionStatus: keepReflection ? 'pending' : 'off',
         seenChat: 0, finished: view.finished === true };
+      if (match.finished) match.endedAt = match.startedAt;
       note(match, 'system', null, roles.length + ' 位玩家已入座');
       snapshot(match, null, '开桌', view.round);
       await this.archive.save(match);
@@ -148,7 +152,7 @@ export class Tables {
     match.finished = updatedView.finished;
     if (match.finished) match.endedAt = new Date().toISOString();
     match.version++;
-    snapshot(match, seat, selected.label, round);
+    snapshot(match, seat, selected.label, round, action);
   }
   async human(sessionId, command) {
     await this.serialize(async () => {
@@ -158,12 +162,18 @@ export class Tables {
         return;
       }
       if (command.op === 'skipReflection') {
-        if (!match.finished || match.reflectionStatus !== 'pending' || this.jobs.has(match.id)) {
-          throw Error('当前不能跳过感想');
+        const partial = match.contextMode === 'full' && match.reflectionStatus === 'writing';
+        if (!match.finished || (!partial && match.reflectionStatus !== 'pending') || this.jobs.has(match.id)) {
+          throw Error('当前不能停止局后记录');
         }
-        match.keepReflection = false;
-        match.reflectionStatus = 'off';
-        delete match.reflection;
+        if (partial) {
+          match.reflectionStatus = 'stopped';
+        } else {
+          match.contextMode = 'off';
+          match.keepReflection = false;
+          match.reflectionStatus = 'off';
+          delete match.reflection;
+        }
       } else if (command.op === 'action') {
         if (command.version !== match.version) throw Error('棋盘已更新，请在最新棋盘上选择');
         const seat = match.view.current;
@@ -211,10 +221,20 @@ export class Tables {
       const match = await this.archive.read(sessionId, id);
       const mode = nextTask(match);
       if (!mode) return;
-      if (mode === 'remember') {
-        await this.remember(sessionId, { event_id: 'game-' + id, outcome: 'succeeded',
-          origin: { platform: '游戏平台', action: '局后感想' }, occurred_at: match.endedAt,
-          text: match.reflection });
+      if (mode === 'full' || mode === 'remember') {
+        if (mode === 'full') {
+          if (!this.writeFullContext) throw Error('宿主缺少完整游戏上下文写入接口');
+          if (match.reflectionStatus === 'pending') {
+            match.reflectionStatus = 'writing';
+            await this.serialize(() => this.archive.save(match));
+          }
+          await this.writeFullContext(match);
+        } else {
+          await this.remember(sessionId, {
+            event_id: 'game-' + id, outcome: 'succeeded', text: match.reflection,
+            origin: { platform: '游戏平台', action: '局后感想' }, occurred_at: match.endedAt,
+          });
+        }
         await this.serialize(async () => {
           const current = await this.archive.read(sessionId, id);
           current.reflectionStatus = 'saved';

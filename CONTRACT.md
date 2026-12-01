@@ -1,4 +1,4 @@
-# 游戏平台接口 0.1.5
+# 游戏平台接口 0.1.6
 
 父插件 ID 为 `games`。子插件放在 `sub/<gameId>/`，在自己的 manifest 里声明 `depends: [games]`，拥有自己的启停生命周期。父插件通过宿主的公开服务接收子插件注册。
 
@@ -21,7 +21,7 @@ await ctx.get('games').registerGame({ id, title }, { newGame, view, act, bot }, 
 
 大厅使用 `GET /plugins/games/catalog` 的 `access.games` 与 `access.hearing`，结合宿主已安装插件状态提供商店或管理入口。授权变更通过已登录宿主的 `POST /plugins/games/api` 发送 `{op:'permission', gameId, capability, allowed}`。桌聊的录音或上传由玩家主动发起，沿用原听觉服务。
 
-父插件的设置与导航入口是独立的 `/plugins/games/lobby`。大厅通过 `GET /plugins/games/catalog` 读取已启用游戏的名称、分类、当前会话的对局索引和感想设置。点击游戏进入它的宿主标签，点击一条历史记录才读取那一局的详细复盘。
+父插件的设置与导航入口是独立的 `/plugins/games/lobby`。大厅通过 `GET /plugins/games/catalog` 读取已启用游戏的名称、分类、当前会话的对局索引和局后上下文设置。点击游戏进入它的宿主标签，点击一条历史记录才读取那一局的详细复盘。
 
 ## 局内邀请与席位
 
@@ -35,7 +35,13 @@ await ctx.get('games').registerGame({ id, title }, { newGame, view, act, bot }, 
 
 声明后父插件向 `newGame({inviteWhale, botCount})` 传递玩家选择，未声明的字段省略。适配器以 `view.players[].role` 返回实际名单，每席为 `human`、`whale` 或 `bot`。至少有一席本地玩家，至多一席本地 AI，席位索引在本局内稳定。父插件复核名单后按角色调度，无机器人席的游戏可以省略 `bot`。共享游戏桌和重开入口都使用这套接口。
 
-未邀请本地 AI 的桌只保存本地对局，桌聊、机器人回合和结算均不会触发本地 AI 调用或写回感想。受邀时按开局时的平台感想设置结算，也可以传布尔值 `keepReflection` 指定本局的偏好。旧局按存档恢复实际名单。固定席旧游戏仍使用无参 `newGame()`，未邀请时其预留角色可由本地玩家操作。
+未邀请本地 AI 的桌只保存本地对局。受邀时按开局选择的上下文模式结算。旧局按存档恢复实际名单。固定席旧游戏仍使用无参 `newGame()`，未邀请时其预留角色可由本地玩家操作。
+
+## 局后上下文
+
+大厅用 `POST /plugins/games/api` 发送 `{op:'settings', contextMode:'summary'}` 修改新局默认值。有效模式为 `summary`（总结，默认并推荐）、`full`（将整局公开记录写入原会话历史）和 `off`（仅存本地）。`start` 可用同名字段指定本局模式。两个操作均兼容旧布尔字段 `keepReflection`，true 对应总结，false 对应仅本地。每次请求只传其中一个字段。
+
+设置和公开对局返回 `contextMode`。旧的 `keepReflection` 标志表示是否开启局后保留。原有对局按存档选择恢复。开局时未邀请本地 AI，实际模式固定为 `off`。完整模式保存对局时间、席位、各步公开盘面、实际选择、公开事件、桌聊原文和结果。会话按宿主的历史策略使用这些记录，存档保留整盘复盘。写入失败可以重试；主动停止分段写入后，状态为 `stopped`，此前写入的部分仍在原会话。
 
 每款游戏在自己的宿主标签下注册可用页面，路径如 `/plugins/games/whale-bay/table`。注册游戏后，可调用 `games.getTablePage(id)` 取得该游戏专用的桌面 HTML。进入标签时读取当前会话的对局。只有玩家明确点「开一桌」才创建新局。旧版 `/plugins/games/table` 直达链接继续可用。
 

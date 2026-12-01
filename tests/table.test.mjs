@@ -12,9 +12,9 @@ import { Archive } from '../src/archive.mjs';
 import { GameAccess } from '../src/access.mjs';
 import { Tables } from '../src/table.mjs';
 import { transcribe } from '../src/plugin.mjs';
-import * as rules from '../sub/whale-bay/engine.mjs';
+import { adapter, fixtureInfo } from './fixtures/table-adapter.mjs';
 
-async function fixture(t) {
+async function fixture(t, writeFullContext) {
   const scratch = resolve(fileURLToPath(new URL('../.artifacts/tests/', import.meta.url)));
   await mkdir(scratch, { recursive: true });
   const dir = await mkdtemp(join(scratch, 'table-'));
@@ -34,10 +34,9 @@ async function fixture(t) {
       if (fail) throw Error('模型暂时无法连接');
       return input.mode === 'turn' ? { action: input.match.view.actions[0].id } : {};
     },
-  }, () => assert.fail('关闭感想不应写入记忆'), lifetime.signal);
-  tables.registerGame({ id: 'whale-bay', title: '鲸湾开店' },
-    { ...rules, newGame: () => rules.newGame(3) }, lifetime.signal);
-  const id = await tables.start('session-a', 'whale-bay', false, {inviteWhale:true});
+  }, () => assert.fail('关闭感想不应写入记忆'), lifetime.signal, undefined, writeFullContext);
+  tables.registerGame(fixtureInfo, adapter, lifetime.signal);
+  const id = await tables.start('session-a', fixtureInfo.id, false, {inviteWhale:true});
   const read = () => archive.read('session-a', id);
   const settle = async () => { while (tables.jobs.has(id)) await tables.jobs.get(id); };
   return { archive, tables, replies, id, read, settle, setFail: v => { fail = v; } };
@@ -50,16 +49,72 @@ test('new tables inherit the last saved reflection choice and existing tables re
     await archive.open();
     return archive;
   };
-  await writeFile(join(f.archive.path, 'settings.json'), '{}');
-  assert.equal((await opened()).settings.keepReflection, true);
+  assert.equal(f.archive.settings.contextMode, 'summary');
+  for (const [previous, expected] of [[{}, 'summary'], [{keepReflection:true}, 'summary'], [{keepReflection:false}, 'off']]) {
+    await writeFile(join(f.archive.path, 'settings.json'), JSON.stringify(previous));
+    assert.equal((await opened()).settings.contextMode, expected);
+  }
   const update = f.tables.serialize(() => f.archive.configure(false));
-  const start = f.tables.start('session-b', 'whale-bay', undefined, {inviteWhale:true});
+  const start = f.tables.start('session-b', fixtureInfo.id, undefined, {inviteWhale:true});
   const [, id] = await Promise.all([update, start]);
   const restored = await opened();
   assert.equal(restored.settings.keepReflection, false);
+  assert.equal(restored.settings.contextMode, 'off');
   assert.equal((await restored.read('session-b', id)).keepReflection, false);
-  await f.archive.configure(true);
-  assert.equal((await f.read()).keepReflection, false);
+  await f.archive.configure('full');
+  assert.equal((await opened()).settings.contextMode, 'full');
+  const invited = await f.tables.start('session-c', fixtureInfo.id, undefined, {inviteWhale:true});
+  const alone = await f.tables.start('session-d', fixtureInfo.id);
+  await f.archive.configure('summary');
+  assert.equal((await f.tables.replay('session-c', invited)).contextMode, 'full', 'existing games keep their chosen mode');
+  assert.equal((await f.tables.replay('session-d', alone)).contextMode, 'off');
+  const old = await f.read();
+  delete old.contextMode;
+  for (const [keepReflection, mode] of [[false, 'off'], [true, 'summary']]) {
+    await f.archive.save({ ...old, keepReflection });
+    assert.equal((await f.tables.replay('session-a', f.id)).contextMode, mode);
+  }
+});
+
+test('incomplete full-context writes can resume after reload or be stopped to open a new table', async t => {
+  const attempts = [];
+  const f = await fixture(t, async match => { attempts.push(match.id); throw Error('模拟写入中断'); });
+  async function finish(session) {
+    const id = await f.tables.start(session, fixtureInfo.id, 'full', {inviteWhale:true, botCount:0});
+    for (let i = 0; i < 2; i++) {
+      const { version } = await f.tables.replay(session, id);
+      await f.tables.human(session, {op:'action', id, version, action:'advance'});
+      await f.tables.jobs.get(id);
+    }
+    const status = await f.tables.status(session);
+    assert.equal(status.active.finished, true);
+    assert.equal(status.active.reflectionStatus, 'writing');
+    assert.match(status.error, /模拟写入中断/);
+    await assert.rejects(f.tables.start(session, fixtureInfo.id), /请先完成/);
+    return id;
+  }
+  const resumed = await finish('resumed');
+  const stopped = await finish('stopped');
+  await f.tables.human('stopped', {op:'skipReflection', id:stopped});
+  await f.tables.jobs.get(stopped);
+  const skipped = await f.tables.replay('stopped', stopped);
+  assert.equal(skipped.reflectionStatus, 'stopped');
+  assert.equal(skipped.contextMode, 'full');
+  assert.equal(skipped.moves.length, 5);
+  await f.tables.start('stopped', fixtureInfo.id, 'off', {inviteWhale:false});
+  assert.deepEqual(attempts, [resumed, stopped]);
+
+  const reopened = new Archive(f.archive.path);
+  await reopened.open();
+  const lifetime = new AbortController();
+  t.after(() => lifetime.abort());
+  const unavailable = () => assert.fail('retrying the write must never run the game or generate a reflection');
+  const restored = new Tables(reopened, {decide:unavailable}, unavailable, lifetime.signal, undefined,
+    async match => { attempts.push(match.id); });
+  await restored.human('resumed', {op:'retry', id:resumed});
+  await restored.jobs.get(resumed);
+  assert.equal((await restored.replay('resumed', resumed)).reflectionStatus, 'saved');
+  assert.deepEqual(attempts, [resumed, stopped, resumed]);
 });
 
 test('a saved table from before seat roles keeps the original invited whale and can resume', async t => {
@@ -69,7 +124,7 @@ test('a saved table from before seat roles keeps the original invited whale and 
   delete saved.seating;
   for (const player of saved.state.players) delete player.role;
   saved.state.current = 1;
-  saved.view = rules.view(saved.state);
+  saved.view = adapter.view(saved.state);
   for (const player of saved.view.players) delete player.role;
   for (const move of saved.moves) for (const player of move.view.players) delete player.role;
   await f.archive.save(saved);
