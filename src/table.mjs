@@ -3,6 +3,7 @@
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
 import { randomUUID } from 'node:crypto';
+import { gameCapabilities, GameAccess } from './access.mjs';
 
 function publicMatch(match, replay = false) {
   const { state, sessionId, seenChat, personaId, moves, ...visible } = match;
@@ -32,11 +33,12 @@ function nextTask(match) {
 }
 
 export class Tables {
-  constructor(archive, whale, remember, signal) {
+  constructor(archive, whale, remember, signal, access = new GameAccess(archive, () => undefined, false)) {
     this.archive = archive;
     this.whale = whale;
     this.remember = remember;
     this.signal = signal;
+    this.access = access;
     this.games = new Map();
     this.jobs = new Map();
     this.wakeAgain = new Set();
@@ -59,6 +61,7 @@ export class Tables {
       throw Error('棋盘模块须使用游戏子插件自己的公开路径');
     }
     const game = { id: info.id, title: info.title, adapter, signal,
+      capabilities: gameCapabilities(info.capabilities, adapter),
       renderer: info.renderer,
       category: String(info.category || ''), description: String(info.description || ''),
       tags: Array.isArray(info.tags) ? info.tags.filter(tag => typeof tag === 'string') : [] };
@@ -103,6 +106,8 @@ export class Tables {
         if (!match.finished || nextTask(match)) throw Error('请先完成当前对局及局后感想');
       }
       const game = this.game(gameId);
+      await this.access.checkRequired(game);
+      game.signal.throwIfAborted();
       const state = await game.adapter.newGame();
       const view = await game.adapter.view(state);
       const match = { id: randomUUID(), sessionId, gameId, title: game.title,
@@ -202,11 +207,15 @@ export class Tables {
         continue;
       }
       const game = this.game(match.gameId);
-      const signal = AbortSignal.any([this.signal, game.signal]);
+      let signal = AbortSignal.any([this.signal, game.signal]);
       let answer;
       if (mode === 'bot') answer = { action: await game.adapter.bot(match.state) };
-      else answer = await this.whale.decide({ sessionId, mode, signal,
-        match: { ...publicMatch(match), personaId: match.personaId } });
+      else {
+        const options = mode === 'turn' ? await this.access.turn(game, match, sessionId, signal) : { signal };
+        signal = options.signal;
+        answer = await this.whale.decide({ sessionId, mode, ...options,
+          match: { ...publicMatch(match), personaId: match.personaId } });
+      }
       signal.throwIfAborted();
       await this.serialize(async () => {
         signal.throwIfAborted();

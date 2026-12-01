@@ -10,6 +10,7 @@ const dateFormat = new Intl.DateTimeFormat('zh-CN', {
 });
 const reflection = byId('keep-reflection');
 let catalog;
+let inventory;
 let lastSnapshot;
 let reading = false;
 let saving = false;
@@ -51,6 +52,53 @@ function updateRows(list, rows) {
   if (focused) [...list.querySelectorAll('a')].find(link => link.href === focused)?.focus({preventScroll: true});
 }
 
+function linkTo(text, href, host = false) {
+  const link = document.createElement('a');
+  link.className = 'inline-link';
+  link.href = href;
+  link.textContent = text;
+  if (host) link.target = '_top';
+  return link;
+}
+
+async function providerInventory(access) {
+  const providers = (access?.games ?? []).flatMap(game => game.capabilities);
+  if (access?.hearing) providers.push(access.hearing);
+  const ids = [...new Set(providers.filter(item => !item.available && !item.inactive).map(item => item.providerId))];
+  if (!ids.length) return null;
+  try {
+    const response = await fetch('/api/status', {cache: 'no-store', signal: AbortSignal.timeout(3500)});
+    if (!response.ok) return null;
+    const {plugins} = await response.json();
+    if (!Array.isArray(plugins) || plugins.some(plugin => typeof plugin?.id !== 'string' || typeof plugin.status !== 'string')) return null;
+    return Object.fromEntries(ids.map(id => [id, plugins.find(plugin => plugin.id === id)?.status ?? 'missing']));
+  } catch { return null; }
+}
+
+function providerHelp(capability) {
+  const {available, providerId, providerName, supported} = capability;
+  if (available && supported !== false) return {text: providerName + '可用'};
+  const state = inventory?.[providerId];
+  const status = {stopped: '已停用', blocked: '正在等待依赖', failed: '加载失败', loading: '正在加载'};
+  let text, link;
+  if (state === 'missing') {
+    text = '尚未安装' + providerName;
+    link = linkTo('前往插件商店', '/#market/' + encodeURIComponent(providerId), true);
+  } else if (state) {
+    const unavailable = capability.id === 'visual' ? '运行中，画面接口或视觉后端暂不可用' : '运行中，所需接口暂不可用';
+    text = providerName + (status[state] || (state === 'active' ? unavailable : '暂不可用'));
+    link = linkTo('管理插件', '/#plugin:' + encodeURIComponent(providerId), true);
+  } else {
+    text = '暂时无法核对' + providerName + '的安装状态';
+  }
+  if (supported === false) text += '。当前版本尚未接入这项能力';
+  return {text, link};
+}
+
+function needsAccess(capability) {
+  return !capability.granted || !capability.available || !capability.supported;
+}
+
 function renderLibrary() {
   const games = catalog.games;
   byId('library-count').hidden = !games.length;
@@ -59,9 +107,85 @@ function renderLibrary() {
   const rows = games.map(game => {
     let label = '进入游戏';
     if (catalog.active?.gameId === game.id) label = catalog.active.finished ? '查看结算' : '继续对局';
-    return row(game.title, game.category, label, '/#plugin:' + encodeURIComponent('games/' + game.id), true);
+    const item = row(game.title, game.category, label, '/#plugin:' + encodeURIComponent('games/' + game.id), true);
+    const declared = catalog.access?.games.find(entry => entry.id === game.id)?.capabilities ?? [];
+    const needed = declared.filter(cap => !cap.inactive && needsAccess(cap));
+    if (needed.length) {
+      const info = document.createElement('p');
+      info.className = 'requirement';
+      const issue = needed.find(cap => cap.required) || needed[0];
+      const reason = issue.available && issue.supported ? '等待授权' : providerHelp(issue).text;
+      info.append((issue.required ? '必需' : '可选') + ' · ' + issue.label + ' · ' + reason, linkTo('查看接入授权', '#settings'));
+      item.firstElementChild.append(info);
+    }
+    return item;
   });
   updateRows(byId('games'), rows);
+  const hearing = catalog.access?.hearing;
+  const hint = byId('hearing-hint');
+  hint.hidden = !games.length || !hearing || hearing.available;
+  if (!hint.hidden) {
+    const help = providerHelp(hearing);
+    hint.replaceChildren('语音桌聊（可选） · ' + help.text + '。文字桌聊可照常使用。');
+    if (help.link) hint.append(help.link);
+  }
+}
+
+function renderPermissions() {
+  const root = byId('game-access');
+  const focusKey = root.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  root.replaceChildren();
+  const games = (catalog.access?.games ?? []).filter(game => game.capabilities.length);
+  if (!games.length) {
+    const empty = document.createElement('p');
+    empty.className = 'empty';
+    empty.textContent = catalog.access ? '当前启用的游戏均未申请额外能力。' : '暂时无法读取游戏的授权状态。';
+    root.append(empty);
+    return;
+  }
+  for (const game of games) {
+    const title = document.createElement('h3');
+    title.textContent = game.title;
+    const list = document.createElement('ul');
+    list.className = 'entries';
+    for (const capability of game.capabilities) {
+      const item = document.createElement('li');
+      const copy = document.createElement('div');
+      const label = document.createElement('strong');
+      label.textContent = capability.label;
+      const help = capability.inactive ? {text: '游戏当前未申请此能力'} : providerHelp(capability);
+      const detail = document.createElement('small');
+      const source = capability.inactive ? '已保存的授权' : capability.required ? '必需' : '可选';
+      detail.append([source, help.text, capability.granted ? '已授权' : '未授权'].join(' · '));
+      if (help.link) detail.append(help.link);
+      copy.append(label, detail);
+      if (capability.id === 'visual' && !capability.inactive) {
+        const scope = document.createElement('small');
+        scope.textContent = '授权后，这款游戏提供的画面可在游戏回合中交给当前会话的模型。';
+        copy.append(scope);
+      }
+      item.append(copy);
+      if (capability.granted || (capability.available && capability.supported)) {
+        const action = document.createElement('button');
+        action.type = 'button';
+        action.dataset.key = game.id + '/' + capability.id;
+        action.textContent = capability.granted ? '撤销' : '允许';
+        action.setAttribute('aria-label', action.textContent + '《' + game.title + '》' + capability.label);
+        action.addEventListener('click', () => savePreference(
+          {op: 'permission', gameId: game.id, capability: capability.id, allowed: !capability.granted},
+          byId('access-status'), () => {
+            capability.granted = !capability.granted;
+            renderPermissions();
+            renderLibrary();
+            return '已' + (capability.granted ? '允许' : '撤销') + '《' + game.title + '》' + capability.label + '。';
+          }));
+        item.append(action);
+      }
+      list.append(item);
+    }
+    root.append(title, list);
+  }
+  if (focusKey) [...root.querySelectorAll('button')].find(button => button.dataset.key === focusKey)?.focus({preventScroll: true});
 }
 
 function dateText(value) {
@@ -93,12 +217,15 @@ async function refresh() {
     if (!response.ok) throw Error();
     const next = await response.json();
     if (!Array.isArray(next.games) || !Array.isArray(next.history) || typeof next.settings?.keepReflection !== 'boolean') throw Error();
+    const states = await providerInventory(next.access);
     if (request !== generation) return;
-    const snapshot = JSON.stringify(next);
+    const snapshot = JSON.stringify([next,states]);
     if (lastSnapshot !== snapshot) {
       catalog = next;
+      inventory = states;
       renderLibrary();
       renderHistory();
+      renderPermissions();
       reflection.checked = next.settings.keepReflection;
       lastSnapshot = snapshot;
     }
@@ -114,22 +241,21 @@ async function refresh() {
   }
 }
 
-reflection.addEventListener('change', async () => {
+async function savePreference(command, status, onSaved) {
   if (saving || !catalog) return;
   saving = true;
   generation++;
   reflection.disabled = true;
-  const keepReflection = reflection.checked;
-  const status = byId('setting-status');
+  const actions = byId('game-access').querySelectorAll('button');
+  actions.forEach(action => { action.setAttribute('aria-disabled', 'true'); });
   status.textContent = '正在保存…';
   try {
     const response = await fetch('/plugins/games/api', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({op: 'settings', keepReflection}),
+      body: JSON.stringify(command),
     });
     if (!response.ok || !(await response.json()).ok) throw Error();
-    catalog.settings.keepReflection = keepReflection;
-    status.textContent = '设置已保存。';
+    status.textContent = onSaved();
   } catch {
     reflection.checked = catalog.settings.keepReflection;
     status.textContent = '未能确认保存结果，请重试。';
@@ -137,8 +263,17 @@ reflection.addEventListener('change', async () => {
     lastSnapshot = null;
     saving = false;
     reflection.disabled = false;
+    actions.forEach(action => { action.removeAttribute('aria-disabled'); });
     void refresh();
   }
+}
+
+reflection.addEventListener('change', () => {
+  const keepReflection = reflection.checked;
+  void savePreference({op: 'settings', keepReflection}, byId('setting-status'), () => {
+    catalog.settings.keepReflection = keepReflection;
+    return '设置已保存。';
+  });
 });
 
 window.addEventListener('hashchange', showSection);

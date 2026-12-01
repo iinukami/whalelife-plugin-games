@@ -28,6 +28,7 @@ export class Archive {
     this.path = path;
     this.directory = join(path, 'matches');
     this.entries = new Map();
+    this.grants = new Set();
     this.settings = { keepReflection: true };
   }
   async open() {
@@ -35,6 +36,12 @@ export class Archive {
     try {
       const saved = JSON.parse(await readFile(join(this.path, 'settings.json'), 'utf8'));
       if (Object.hasOwn(saved, 'keepReflection')) this.settings.keepReflection = saved.keepReflection === true;
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    try {
+      const saved = JSON.parse(await readFile(join(this.path, 'permissions.json'), 'utf8'));
+      if (!Array.isArray(saved)) throw Error('游戏授权记录格式有误');
+      this.grants = new Set(saved.filter(key => typeof key === 'string' &&
+        /^[a-z0-9][a-z0-9-]{0,63}\/(visual|input)$/.test(key)));
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
     for (const file of await readdir(this.directory)) {
       if (!/^[a-f0-9-]{36}\.json$/.test(file)) continue;
@@ -65,5 +72,13 @@ export class Archive {
   async configure(keepReflection) {
     await atomicWrite(join(this.path, 'settings.json'), { keepReflection });
     this.settings = { keepReflection };
+  }
+  async setGrant(key, allowed) {
+    if (this.grants.has(key) === allowed) return;
+    const updated = new Set(this.grants);
+    if (allowed) updated.add(key);
+    else updated.delete(key);
+    await atomicWrite(join(this.path, 'permissions.json'), [...updated].sort());
+    this.grants = updated;
   }
 }

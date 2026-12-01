@@ -64,6 +64,88 @@ function fixtureModel() {
   return { chat, seen, ordinary: value => { ordinary = value; }, lastContext: () => afterGame };
 }
 
+async function checkGameAccess({ app, origin, api, request, catalog, post, wait, session }) {
+  const lifetime = new AbortController();
+  const gameId = 'frame-fixture';
+  const service = app.runtime.services.get('games').value;
+  const declaration = { id: gameId, title: '画面授权测试', capabilities: [
+    { id: 'visual', required: true }, { id: 'input', required: false },
+  ] };
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ/gAAAAASUVORK5CYII=';
+  const frame = { mime: 'image/png', base64: png };
+  const actions = [];
+  const adapter = {
+    newGame: () => ({ finished: false }),
+    view: state => ({ ...state, current: 1, round: 1, rounds: 1, players: [{name:'一号'}, {name:'二号'}],
+      actions: state.finished ? [] : [{id:'finish', label:'完成'}] }),
+    act: (state, id) => { assert.equal(id,'finish'); actions.push('act'); return {state:{finished:true},events:['已完成']}; },
+    bot: () => { throw Error('这局没有内置玩家'); },
+    getFrame: (view, {signal}) => {
+      assert.equal(view.current, 1); signal.throwIfAborted(); actions.push('frame'); return frame;
+    },
+  };
+  const permission = (allowed, capability = 'visual') => ({op:'permission', gameId, capability, allowed});
+  const start = {op:'start', gameId, keepReflection:false};
+  await service.registerGame(declaration,adapter,lifetime.signal);
+  try {
+    const capabilities = async () => (await catalog()).access.games.find(g => g.id === gameId).capabilities;
+    const [visual, input] = await capabilities();
+    assert.equal(visual.providerId,'vision');
+    assert.equal(visual.granted,false);
+    assert.equal(visual.available,false);
+    assert.equal(input.providerId,'computer');
+    assert.equal(input.available,false);
+    assert.equal(input.supported,false);
+    assert.equal((await request(api,start)).status,400);
+    assert.equal((await request(api,permission(true))).status,400);
+    assert.equal((await request(api,permission(true,'input'))).status,400);
+    assert.equal((await request(api,{...permission(true),gameId:'whale-bay'})).status,400);
+    const unauthenticated = await fetch(origin + api, {method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(permission(true))});
+    assert.equal(unauthenticated.status,401);
+    let backend = 'auxiliary';
+    await app.runtime.load('vision', {id:'vision',name:'视听测试',version:'1.0.0',description:'合成画面'}, ctx => {
+      ctx.provide('vision', {
+        status: () => ({serviceVersion:'1.0.0',mainModelViewing:true,mediaPreparation:true,localVision:{backend}}),
+        offerMedia: payload => {
+          assert.deepEqual(payload,{sessionId:session,...frame});
+          actions.push('offer'); return {mediaRef:'fixture-frame',info:{kind:'image',mime:frame.mime}};
+        },
+        prepare: media => {
+          assert.deepEqual(media,{sessionId:session,mediaRef:'fixture-frame'}); actions.push('prepare');
+          return {mediaRef:media.mediaRef,images:[frame]};
+        },
+        release: media => { assert.equal(media.mediaRef,'fixture-frame'); actions.push('release'); },
+      });
+    });
+    assert.equal((await request(api,permission(true))).status,400,'incompatible provider mode');
+    backend = 'main';
+    assert.equal((await capabilities())[0].available,true);
+    assert.equal((await request(api,start)).status,400,'available providers still need a per-game grant');
+    await post(permission(true));
+    assert.equal((await capabilities())[0].granted,true);
+    app.llm.chat = async ({messages}) => {
+      const hasFrame = messages.some(m => Array.isArray(m.content) && m.content.some(p =>
+        p.type === 'image_url' && p.image_url.url === 'data:image/png;base64,' + png));
+      if (hasFrame) return reply(JSON.stringify({action:'finish'}));
+      const name = messages.at(-1).role === 'tool' ? 'games_view_frame' : 'games_table_now';
+      return reply('',[{id:'test-' + name,name,arguments:'{}'}]);
+    };
+    await post(start);
+    await wait(s => !s.busy && s.active?.gameId === gameId && s.active.finished);
+    assert.deepEqual(actions,['frame','offer','prepare','release','act']);
+    await app.runtime.action('vision','stop');
+    assert.equal((await capabilities())[0].available,false);
+    assert.equal((await catalog()).access.hearing.available,false);
+    assert.equal((await request(api,start)).status,400);
+    lifetime.abort();
+    await wait(s => s.games.every(g => g.id !== gameId));
+    assert.ok((await capabilities())[0].inactive);
+    await post(permission(false));
+    assert.equal((await catalog()).access.games.length,0);
+  } finally { lifetime.abort(); }
+}
+
 test('isolated WhaleLife host plays a complete four-player game, reopens it and respects the memory choice',
   { timeout: 180_000 }, async t => {
     assert.ok(process.env.WHALELIFE_HOST, 'WHALELIFE_HOST must point to the host source checkout');
@@ -216,7 +298,8 @@ test('isolated WhaleLife host plays a complete four-player game, reopens it and 
     const bay = initialTable.games.find(g => g.id === 'whale-bay');
     assert.equal(bay?.renderer, boardAssets[0].path, 'the game table receives the registered child renderer');
     const listing = { id: bay.id, title: bay.title, category: bay.category };
-    assert.deepEqual(await catalog(), { games: [listing], active: null, history: [], settings: { keepReflection: true } });
+    assert.deepEqual(await catalog(), { games: [listing], active: null, history: [], settings: { keepReflection: true },
+      access: { games: [], hearing: { providerId:'vision', providerName:'视听理解', available:false } } });
     for (const keepReflection of [null, 'false']) {
       const invalid = await request(api, { op: 'start', gameId: bay.id, keepReflection });
       assert.equal(invalid.status, 400);
@@ -330,4 +413,5 @@ test('isolated WhaleLife host plays a complete four-player game, reopens it and 
     const saved = JSON.stringify(memory);
     assert.ok(!saved.includes(playerChat));
     assert.ok(!saved.includes(whaleChat));
+    await checkGameAccess({app,origin,api,request,catalog,post,wait,session});
 });

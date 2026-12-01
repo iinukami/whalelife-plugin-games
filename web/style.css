@@ -58,6 +58,7 @@ main { width:min(1250px,100%); margin:auto; padding:clamp(15px,3vw,38px) clamp(1
 a.start { display:inline-block; text-decoration:none }
 a.start:focus-visible { outline:3px solid #f6de91; outline-offset:3px }
 .occupied { margin:.7rem 0; line-height:1.6 }
+.occupied a { color:inherit; text-underline-offset:.15em }
 .setting { display:flex; align-items:flex-start; gap:.8rem; padding:1rem 1.2rem; width:fit-content }
 input[type=checkbox] { width:1.12rem; height:1.12rem; accent-color:var(--harbor) }
 .setting strong,.setting small { display:block }

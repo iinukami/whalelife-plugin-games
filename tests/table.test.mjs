@@ -9,6 +9,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Archive } from '../src/archive.mjs';
+import { GameAccess } from '../src/access.mjs';
 import { Tables } from '../src/table.mjs';
 import { transcribe } from '../src/plugin.mjs';
 import * as rules from '../sub/whale-bay/engine.mjs';
@@ -59,6 +60,32 @@ test('new tables inherit the last saved reflection choice and existing tables re
   assert.equal((await restored.read('session-b', id)).keepReflection, false);
   await f.archive.configure(true);
   assert.equal((await f.read()).keepReflection, false);
+});
+
+test('per-game frame grants survive reopening and revocation invalidates the active turn', async t => {
+  const f = await fixture(t);
+  const signal = new AbortController().signal;
+  const capability = { id:'visual', required:true };
+  const status = {serviceVersion:'1.0.0',mediaPreparation:true,mainModelViewing:true};
+  const unexpected = () => assert.fail('status checks and granting do not capture pixels');
+  const binding = {signal,service:{status:() => status,offerMedia:unexpected,prepare:unexpected,release:unexpected}};
+  const access = new GameAccess(f.archive, () => binding, true);
+  const game = {id:'frame-game',title:'测试',capabilities:[capability],signal};
+  const other = {...game, id:'other'};
+  const games = new Map([[game.id,game],[other.id,other]]);
+  await access.set(games, game.id, 'visual', true);
+  const restored = new Archive(f.archive.path);
+  await restored.open();
+  assert.deepEqual([...restored.grants], ['frame-game/visual']);
+  await assert.rejects(access.checkRequired(other), /授权/);
+  const turn = await access.turn(game, {}, 'session-a', signal);
+  games.delete(game.id);
+  await access.set(games, game.id, 'visual', false);
+  assert.equal(turn.signal.aborted,true);
+  await assert.rejects(access.turn(game, {}, 'session-a', signal), /授权/);
+  const reopened = new Archive(f.archive.path);
+  await reopened.open();
+  assert.equal(reopened.grants.size,0);
 });
 
 test('concurrent actions resolve once, archive and recovery use the same board version', async t => {

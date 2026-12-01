@@ -44,6 +44,20 @@ function gameLink(id,label) {
   return link;
 }
 
+function requiredAccess(gameId) {
+  return data.access?.games.find(game => game.id === gameId)?.capabilities.filter(item =>
+    item.required && !item.inactive && (!item.available || !item.granted)) ?? [];
+}
+
+function accessHelp(items) {
+  const info = el('p','occupied','游戏需要' + items.map(item => '「' + item.label + '」').join('、') + '。');
+  const link = el('a','','在游戏大厅查看接入授权');
+  link.href = '/#plugin:games';
+  link.target = '_top';
+  info.append(link);
+  return info;
+}
+
 function atThisEntry(item) {
   return !childGame || item?.gameId === childGame;
 }
@@ -224,8 +238,10 @@ function renderLobby() {
       copy.append(el('p','occupied','当前桌已由《' + current.title + '》占用。完成对局及结算后可以开新桌。'),
         gameLink(current.gameId,current.finished ? '查看结算' : '继续对局'));
     } else {
+      const missing = requiredAccess(game.id);
+      if (missing.length) copy.append(accessHelp(missing));
       const join = button('开一桌　→','start',() => send({op:'start',gameId:game.id}));
-      join.disabled = !canStart();
+      join.disabled = !canStart() || Boolean(missing.length);
       copy.append(join);
     }
     card.append(copy);
@@ -273,6 +289,7 @@ function renderChat(match) {
   $('chat-input').disabled = Boolean(match.finished);
   $('chat-send').disabled = Boolean(match.finished || mutation);
   $('hearing').hidden = !data.hearing || match.finished;
+  $('hearing-help').hidden = data.hearing || match.finished;
   if (audioCapture && ($('hearing').hidden || audioCapture.id !== match.id)) cancelAudio();
 }
 
@@ -299,7 +316,9 @@ function renderSettlement(match) {
     for (const game of games) {
       const label = games.length === 1 && game.id === match.gameId ? '再开一桌' : '开桌 · ' + game.title;
       const restart = button(label,'primary',() => send({op:'start',gameId:game.id}));
-      restart.disabled = !canStart();
+      const missing = requiredAccess(game.id);
+      if (missing.length) result.append(accessHelp(missing));
+      restart.disabled = !canStart() || Boolean(missing.length);
       choices.append(restart);
     }
     result.append(choices);
@@ -334,6 +353,8 @@ function renderTable(match) {
     }
   }
   if (data.error) {
+    const missing = requiredAccess(match.gameId);
+    if (missing.length) actions.append(accessHelp(missing));
     const retry = button('重试','quiet',() => send({op:'retry',id:match.id}));
     retry.disabled = mutation || data.busy;
     actions.append(el('span','error',data.error),retry);

@@ -5,6 +5,7 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { Archive } from './archive.mjs';
+import { GameAccess } from './access.mjs';
 import { Tables } from './table.mjs';
 import { createWhale } from './whale.mjs';
 
@@ -67,6 +68,8 @@ export async function apply(ctx) {
   await archive.open();
   const template = await readFile(new URL('../web/index.html', import.meta.url), 'utf8');
   const whale = createWhale(ctx);
+  let vision;
+  const access = new GameAccess(archive, () => vision, typeof ctx.tools?.registerMultimodal === 'function');
   const tables = new Tables(archive, whale, async (session, entry) => {
     // Each host episode accepts 500 Unicode code points. Stable part IDs make retries
     // safe if the process stops between writes. The archive keeps one verbatim reflection.
@@ -78,7 +81,7 @@ export async function apply(ctx) {
         event_id: entry.event_id + '-' + (i + 1),
         text: (parts > 1 ? '（' + (i + 1) + '/' + parts + '）' : '') + content });
     }
-  }, ctx.signal);
+  }, ctx.signal, access);
   ctx.provide('games', {
     registerGame: (info, adapter, signal) => tables.registerGame(info, adapter, signal),
     getTablePage(id) {
@@ -88,10 +91,12 @@ export async function apply(ctx) {
   });
   let hearing;
   ctx.optional?.('vision', binding => {
+    vision = binding;
     const service = binding?.service;
     hearing = service?.audiovisualApiVersion === '1.0.0' &&
       ['offerMedia', 'understand', 'release'].every(name => typeof service[name] === 'function') ? binding : undefined;
   });
+  const accessStatus = () => access.catalog(tables.games.values(), Boolean(hearing && !hearing.signal.aborted));
   for (const [path, asset, mime] of [
     ['lobby', await readFile(new URL('../web/lobby.html', import.meta.url)), 'text/html'],
     ['lobby.js', await readFile(new URL('../web/lobby.js', import.meta.url)), 'text/javascript'],
@@ -106,7 +111,10 @@ export async function apply(ctx) {
       res.end(asset);
     }, path === 'lobby' ? { title: '游戏大厅', settings: true, navigation: true } : undefined);
   }
-  ctx.web.page(base + 'catalog', jsonRoute(async () => tables.catalog(await ctx.sessions.current())));
+  ctx.web.page(base + 'catalog', jsonRoute(async () => ({
+    ...tables.catalog(await ctx.sessions.current()),
+    access: await accessStatus(),
+  })));
   const gameApi = jsonRoute(async (req, url) => {
     const session = await ctx.sessions.current();
     if (req.method === 'GET') {
@@ -114,7 +122,8 @@ export async function apply(ctx) {
         const match = await tables.replay(session, url.searchParams.get('id'));
         return { match, renderer: tables.games.get(match.gameId)?.renderer ?? null };
       }
-      return { ...await tables.status(session), hearing: Boolean(hearing && !hearing.signal.aborted) };
+      const capabilities = await accessStatus();
+      return { ...await tables.status(session), hearing: capabilities.hearing.available, access: capabilities };
     }
     if (req.method !== 'POST' || req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
       throw Error('操作需要 JSON POST 请求');
@@ -128,6 +137,9 @@ export async function apply(ctx) {
       }
       case 'settings':
         await tables.serialize(() => archive.configure(boolean(command.keepReflection)));
+        break;
+      case 'permission':
+        await tables.serialize(() => access.set(tables.games, command.gameId, command.capability, command.allowed));
         break;
       default: await tables.human(session, command);
     }

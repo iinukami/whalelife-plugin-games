@@ -20,6 +20,8 @@
 body { margin: 0; }
 main { width: min(100%, 1050px); margin-inline: auto; padding: clamp(22px, 4vw, 52px) clamp(16px, 4vw, 48px) 40px; }
 h1 { font-size: clamp(1.55rem, 3vw, 2rem); line-height: 1.25; margin: 0 0 1.2rem; font-weight: 700; }
+h2 { font-size: 1.15rem; margin: 1.5rem 0 .75rem; }
+h3 { font-size: 1rem; margin: 1.1rem 0 .55rem; }
 p, ul { margin: 0; }
 nav { display: flex; gap: clamp(.5rem, 2vw, 1.6rem); border-bottom: 1px solid var(--line); }
 nav a { display: inline-block; padding: .55rem .2rem .7rem; border-bottom: 2px solid transparent; color: var(--muted); text-decoration: none; }
@@ -44,6 +46,12 @@ input[type=search] { font: inherit; color: var(--ink); background: var(--paper);
 input[type=checkbox] { flex: none; width: 1.15rem; height: 1.15rem; accent-color: var(--accent); }
 .setting { cursor: pointer; }
 #setting-status:not(:empty) { margin-top: .8rem; font-size: .9rem; }
+.provider-hint, .requirement, #access-status:not(:empty) { font-size: .86rem; line-height: 1.6; color: var(--muted); }
+.provider-hint { padding: .75rem 1rem; margin-top: .9rem; border-radius: 8px; background: var(--wash); }
+.requirement { margin-top: .3rem; }
+.inline-link { color: var(--accent); text-underline-offset: .15em; margin-inline-start: .5rem; }
+#access-status:not(:empty) { margin-top: .75rem; }
+button[aria-disabled=true] { opacity: .65; cursor: wait; }
 .notice { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .7rem 1rem; background: var(--wash); border: 1px solid var(--line); border-radius: 8px; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 @media (max-width: 420px) {

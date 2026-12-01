@@ -27,6 +27,7 @@
       <p class="count" id="library-count"></p>
       <ul id="games" class="entries"></ul>
       <p class="empty" id="no-games" hidden>还没有启用的游戏。可以在插件管理中启用游戏子插件。</p>
+      <p class="provider-hint" id="hearing-hint" hidden></p>
     </section>
     <section id="history-panel" aria-label="历史对局" hidden>
       <label class="search">
@@ -42,6 +43,11 @@
         <input id="keep-reflection" type="checkbox" disabled>
       </label>
       <p id="setting-status" role="status"></p>
+      <section aria-labelledby="access-heading">
+        <h2 id="access-heading">游戏接入授权</h2>
+        <div id="game-access"></div>
+        <p id="access-status" role="status"></p>
+      </section>
     </section>
   </main>
 </body>

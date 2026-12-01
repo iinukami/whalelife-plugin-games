@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto';
 
 const toolName = 'games_table_now';
+const frameToolName = 'games_view_frame';
 const wake = `这是游戏平台发起的一次临时任务。请先用空参数调用 ${toolName}，按照它给出的本轮说明返回 JSON。无法调用时只答“游戏工具未读取”。`;
 const seat = 1;
 const instructions = {
@@ -50,27 +51,55 @@ function parseReply(raw, mode, actions) {
 
 export function createWhale(ctx) {
   const pending = new Map();
+  function currentJob(session) {
+    const job = pending.get(session?.origin?.action);
+    // The host supplies this routing. The model never selects a session, game, or frame source.
+    if (!job || job.signal.aborted || session.signal?.aborted || session.transientContext !== true ||
+        session.channel !== 'plugin' || session.account !== 'games' || session.origin.plugin !== 'games' ||
+        session.id !== job.sessionId || session.peer !== job.sessionId || typeof session.personaId !== 'string' ||
+        !session.personaId || (job.personaId && job.personaId !== session.personaId)) return null;
+    return job;
+  }
   if (typeof ctx.tools?.registerTransient === 'function') {
     ctx.tools.registerTransient({
       name: toolName, description: '在游戏平台专门发起的临时任务中读取本轮公开桌面和要求。', schema: {}, danger: 'safe',
       run(_args, session) {
-        const job = pending.get(session?.origin?.action);
-        // Use host routing and a unique origin for this invocation. The model supplies no match or session ID.
-        if (!job || job.signal?.aborted || session.signal?.aborted || session.transientContext !== true ||
-          session.channel !== 'plugin' || session.account !== 'games' || session.origin.plugin !== 'games' ||
-          session.id !== job.sessionId || session.peer !== job.sessionId || typeof session.personaId !== 'string' ||
-          !session.personaId || (job.personaId && job.personaId !== session.personaId)) {
-          // A denied read is an expected response; throwing from an isolated plugin tool faults the plugin.
-          return { content: { available: false }, receipt: null };
-        }
+        const job = currentJob(session);
+        if (!job) return { content: { available: false }, receipt: null };
         job.personaId = session.personaId;
         job.read = true;
         return { content: job.table, receipt: null };
       },
     });
   }
+  const hasFrameTool = typeof ctx.tools?.registerMultimodal === 'function';
+  if (hasFrameTool) {
+    ctx.tools.registerMultimodal({
+      name: frameToolName, danger: 'safe',
+      description: '读取本次游戏任务获准使用的一帧游戏画面，须先读取本轮桌面。',
+      schema: {type:'object', properties:{}, additionalProperties:false},
+      async run(args, session) {
+        const job = currentJob(session);
+        const unavailable = {content:[{type:'text',text:'本轮游戏画面不可用。'}], receipt:null};
+        if (!job?.read || !job.readFrame || job.reading || !args || Object.keys(args).length) return unavailable;
+        job.reading = true;
+        try {
+          const signal = session.signal ? AbortSignal.any([job.signal,session.signal]) : job.signal;
+          const content = await job.readFrame(signal);
+          signal.throwIfAborted();
+          if (currentJob(session) !== job || !Array.isArray(content) || !content.some(part => part.type === 'image')) return unavailable;
+          job.frameRead = true;
+          return {content, receipt:null};
+        } catch {
+          return unavailable;
+        } finally {
+          job.reading = false;
+        }
+      },
+    });
+  }
   return {
-    async decide({ sessionId, match, mode, signal }) {
+    async decide({ sessionId, match, mode, signal, readFrame, frameRequired = false }) {
       if (!Object.hasOwn(instructions, mode)) throw Error('不支持的鲸鲸游戏任务');
       if (typeof sessionId !== 'string' || !sessionId) throw Error('缺少鲸鲸的宿主会话');
       if (typeof ctx.tools?.registerTransient !== 'function' ||
@@ -79,6 +108,8 @@ export function createWhale(ctx) {
       }
       const activeSignal = signal && ctx.signal ? AbortSignal.any([signal, ctx.signal]) : signal ?? ctx.signal;
       activeSignal?.throwIfAborted();
+      const frameReader = hasFrameTool && mode === 'turn' ? readFrame : undefined;
+      if (frameRequired && !frameReader) throw Error('本回合需要获准的游戏画面');
       if (!match?.view || !Array.isArray(match.events)) throw Error('缺少本轮游戏局面');
       const table = {
         mode, seat, game: match.title, startedAt: match.startedAt, endedAt: match.endedAt,
@@ -87,8 +118,15 @@ export function createWhale(ctx) {
       };
       const actions = new Set((table.view.actions ?? []).map(option => option.id).filter(id => typeof id === 'string' && id));
       if (mode === 'turn' && (table.view.current !== seat || !actions.size)) throw Error('当前没有轮到鲸鲸作出的游戏操作');
+      if (frameReader) {
+        table.instruction += frameRequired
+          ? '作出决定前须用空参数调用 ' + frameToolName + ' 查看这一帧游戏画面。'
+          : '需要查看游戏画面时，可以用空参数调用 ' + frameToolName + '。';
+      }
       const origin = { platform: '游戏平台', action: '桌内任务 ' + randomUUID() };
-      const job = { sessionId, personaId: match.personaId, read: false, table, signal: activeSignal };
+      const lifetime = new AbortController();
+      const job = { sessionId, personaId:match.personaId, read:false, frameRead:false, readFrame:frameReader,
+        table, signal:activeSignal ? AbortSignal.any([activeSignal,lifetime.signal]) : lifetime.signal };
       pending.set(origin.action, job);
       try {
         // The host saves a technical assistant final normally until a transient tool is used. Keep all game
@@ -100,8 +138,10 @@ export function createWhale(ctx) {
           : await ctx.sessions.runTransient(input);
         activeSignal?.throwIfAborted();
         if (!job.read) throw Error('鲸鲸未读取本轮桌面。请确认当前人格允许使用游戏工具，再重试');
+        if (frameRequired && !job.frameRead) throw Error('鲸鲸未读取本回合需要的游戏画面');
         return { ...parseReply(raw, mode, actions), personaId: job.personaId };
       } finally {
+        lifetime.abort();
         pending.delete(origin.action);
       }
     },
