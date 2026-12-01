@@ -59,6 +59,13 @@ a.start { display:inline-block; text-decoration:none }
 a.start:focus-visible { outline:3px solid #f6de91; outline-offset:3px }
 .occupied { margin:.7rem 0; line-height:1.6 }
 .occupied a { color:inherit; text-underline-offset:.15em }
+.table-start { display:grid; justify-items:start; gap:.75rem }
+.seat-controls { display:flex; flex-wrap:wrap; gap:.65rem 1.25rem }
+.seat-controls label { display:flex; align-items:center; gap:.45rem; cursor:pointer }
+.seat-controls input[type=checkbox] { margin:0 }
+.seat-controls input[type=number] { width:4.5rem; padding:.35rem .5rem; font:inherit; color:var(--ink); background:var(--paper); border:1px solid var(--line); border-radius:6px }
+.table-start .occupied { margin:0 }
+#settlement .table-start { margin-top:1rem }
 .setting { display:flex; align-items:flex-start; gap:.8rem; padding:1rem 1.2rem; width:fit-content }
 input[type=checkbox] { width:1.12rem; height:1.12rem; accent-color:var(--harbor) }
 .setting strong,.setting small { display:block }

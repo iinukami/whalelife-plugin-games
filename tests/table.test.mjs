@@ -37,7 +37,7 @@ async function fixture(t) {
   }, () => assert.fail('关闭感想不应写入记忆'), lifetime.signal);
   tables.registerGame({ id: 'whale-bay', title: '鲸湾开店' },
     { ...rules, newGame: () => rules.newGame(3) }, lifetime.signal);
-  const id = await tables.start('session-a', 'whale-bay', false);
+  const id = await tables.start('session-a', 'whale-bay', false, {inviteWhale:true});
   const read = () => archive.read('session-a', id);
   const settle = async () => { while (tables.jobs.has(id)) await tables.jobs.get(id); };
   return { archive, tables, replies, id, read, settle, setFail: v => { fail = v; } };
@@ -53,13 +53,57 @@ test('new tables inherit the last saved reflection choice and existing tables re
   await writeFile(join(f.archive.path, 'settings.json'), '{}');
   assert.equal((await opened()).settings.keepReflection, true);
   const update = f.tables.serialize(() => f.archive.configure(false));
-  const start = f.tables.start('session-b', 'whale-bay');
+  const start = f.tables.start('session-b', 'whale-bay', undefined, {inviteWhale:true});
   const [, id] = await Promise.all([update, start]);
   const restored = await opened();
   assert.equal(restored.settings.keepReflection, false);
   assert.equal((await restored.read('session-b', id)).keepReflection, false);
   await f.archive.configure(true);
   assert.equal((await f.read()).keepReflection, false);
+});
+
+test('a saved table from before seat roles keeps the original invited whale and can resume', async t => {
+  const f = await fixture(t);
+  const saved = await f.read();
+  delete saved.roles;
+  delete saved.seating;
+  for (const player of saved.state.players) delete player.role;
+  saved.state.current = 1;
+  saved.view = rules.view(saved.state);
+  for (const player of saved.view.players) delete player.role;
+  for (const move of saved.moves) for (const player of move.view.players) delete player.role;
+  await f.archive.save(saved);
+  assert.deepEqual((await f.tables.status('session-a')).active.roles, ['human','whale','bot','bot']);
+  await f.tables.human('session-a', {op:'retry',id:f.id});
+  await f.settle();
+  assert.ok(f.replies.some(call => call.mode === 'turn'));
+  const replay = await f.tables.replay('session-a', f.id);
+  assert.deepEqual(replay.roles, ['human','whale','bot','bot']);
+  assert.equal(replay.view.current,0);
+  assert.ok(replay.moves.some(move => move.seat === 1));
+});
+
+test('a new fixed-seat legacy game can leave its companion seat under player control', async t => {
+  const f = await fixture(t);
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  f.tables.registerGame({id:'legacy',title:'旧版双人桌'}, {
+    newGame: () => false,
+    view: finished => ({finished,current:1,round:1,rounds:1,players:[{name:'你'},{name:'鲸鲸'}],
+      actions:finished ? [] : [{id:'finish',label:'结束'}]}),
+    act: () => ({state:true,events:['结束']}),
+    bot: () => assert.fail('the reserved companion seat must be playable without a bot'),
+  }, controller.signal);
+  const id = await f.tables.start('legacy-session','legacy');
+  let match = await f.tables.replay('legacy-session',id);
+  assert.deepEqual(match.roles,['human','human']);
+  assert.notEqual(match.view.players[1].name,'鲸鲸');
+  await f.tables.human('legacy-session',{op:'action',id,version:match.version,action:'finish'});
+  await f.tables.jobs.get(id);
+  match = await f.tables.replay('legacy-session',id);
+  assert.ok(match.finished);
+  assert.equal(match.moves.at(-1).seat,1);
+  assert.equal(f.replies.length,0);
 });
 
 test('per-game frame grants survive reopening and revocation invalidates the active turn', async t => {

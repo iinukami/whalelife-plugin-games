@@ -115,7 +115,7 @@ function renderLibrary() {
       info.className = 'requirement';
       const issue = needed.find(cap => cap.required) || needed[0];
       const reason = issue.available && issue.supported ? '等待授权' : providerHelp(issue).text;
-      info.append((issue.required ? '必需' : '可选') + ' · ' + issue.label + ' · ' + reason, linkTo('查看接入授权', '#settings'));
+      info.append((issue.required ? '邀请本地 AI 时需要' : '本地 AI 可选能力') + ' · ' + issue.label + ' · ' + reason, linkTo('查看接入授权', '#settings'));
       item.firstElementChild.append(info);
     }
     return item;
@@ -155,7 +155,7 @@ function renderPermissions() {
       label.textContent = capability.label;
       const help = capability.inactive ? {text: '游戏当前未申请此能力'} : providerHelp(capability);
       const detail = document.createElement('small');
-      const source = capability.inactive ? '已保存的授权' : capability.required ? '必需' : '可选';
+      const source = capability.inactive ? '已保存的授权' : capability.required ? '邀请本地 AI 时需要' : '本地 AI 可选能力';
       detail.append([source, help.text, capability.granted ? '已授权' : '未授权'].join(' · '));
       if (help.link) detail.append(help.link);
       copy.append(label, detail);

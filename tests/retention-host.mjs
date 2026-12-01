@@ -79,7 +79,7 @@ test('offline host retains the original conversation, isolates failed and succes
       newGame: () => 0,
       act: state => ({ state: state + 1, events: [] }),
       bot: () => { throw Error('test fixture has no bot turn'); },
-      view: state => ({ current: state, finished: state === 2, round: 1, rounds: 1,
+      view: state => ({ current: state, finished: state === 2, round: 1, rounds: 1, players:[{name:'玩家'},{name:'鲸鲸'}],
         board: [privateMarkers[0]], actions: [{ id: 'step', label: '走一步' }] }),
     }, stop.signal);
 
@@ -111,7 +111,7 @@ test('offline host retains the original conversation, isolates failed and succes
     ordinary = false;
 
     async function play(keepReflection) {
-      const id = await tables.start(session, 'retention', keepReflection);
+      const id = await tables.start(session, 'retention', keepReflection, {inviteWhale:true});
       if (!keepReflection) failure = 'skip-tool';
       await tables.human(session, { id, op: 'chat', text: privateMarkers[1] });
       await tables.jobs.get(id);

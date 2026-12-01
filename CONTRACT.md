@@ -1,4 +1,4 @@
-# 游戏平台接口 0.1.4
+# 游戏平台接口 0.1.5
 
 父插件 ID 为 `games`。子插件放在 `sub/<gameId>/`，在自己的 manifest 里声明 `depends: [games]`，拥有自己的启停生命周期。父插件通过宿主的公开服务接收子插件注册。
 
@@ -15,7 +15,7 @@ await ctx.get('games').registerGame({ id, title }, { newGame, view, act, bot }, 
 | 能力 | 游戏侧与提供方 |
 | --- | --- |
 | `visual` | 适配器实现 `getFrame(view, {signal})`，返回该局公开游戏画面 `{mime, base64}`。支持单张 PNG 或 JPEG，原图上限 4 MiB。只在已授权的鲸鲸行动回合取图。父插件把该帧交给官方 vision 服务准备，通过宿主临时多模态工具呈现给当前模型。走必需视觉回合前必须成功读取该帧。 |
-| `input` | 声明需要对指定游戏窗口执行输入。当前 computer 0.4.0 没有发布这个跨插件服务。声明为必需时，大厅说明原因并阻止开局。 |
+| `input` | 声明本地 AI 需要对指定游戏窗口执行输入。当前 computer 0.4.0 尚未发布这个跨插件服务。声明为必需时，玩家仍可自行开局，邀请本地 AI 时会提示缺少接口。 |
 
 取图按当前局的注册实例、宿主会话与回合绑定，支持取消。适配器应只渲染传入的游戏局面；把截图字节放入会存档的 `view`、行动或事件中会破坏这项约定。使用视觉服务前会核对其服务版本与主模型看图模式，本地描述模式暂未开放供游戏调用的文字描述服务。平台的授权作用于经游戏平台发起的调用，视听和电脑插件自身的独立工具仍沿用各自的宿主授权。
 
@@ -23,7 +23,19 @@ await ctx.get('games').registerGame({ id, title }, { newGame, view, act, bot }, 
 
 父插件的设置与导航入口是独立的 `/plugins/games/lobby`。大厅通过 `GET /plugins/games/catalog` 读取已启用游戏的名称、分类、当前会话的对局索引和感想设置。点击游戏进入它的宿主标签，点击一条历史记录才读取那一局的详细复盘。
 
-开局请求 `{op: 'start', gameId}` 在实际建局时采用平台的感想设置，初始为开启。传入布尔值 `keepReflection` 可单独指定这一局。已有对局按开局时保存的选择结算。
+## 局内邀请与席位
+
+子插件可以使用共享游戏桌，也可以在自己的页面上收集玩家的决定，发送 `POST /plugins/games/api`。开局请求示例：
+
+```js
+{ op: 'start', gameId, seating: { inviteWhale: false, botCount: 2 } }
+```
+
+每局由玩家在游戏内决定是否邀请本地 AI。省略邀请时按未邀请处理。游戏注册时使用 `seating: {inviteWhale: {default: true}, botCount: {min: 0, max: 8, defaultWithWhale: 2, defaultWithoutWhale: 0}}` 声明可用的开桌参数。布尔默认值描述子游戏自身的传统开局；父插件只凭本局明确的邀请加入鲸鲸。机器人数由游戏决定，固定机器人数的游戏可省略 `botCount` 声明。
+
+声明后父插件向 `newGame({inviteWhale, botCount})` 传递玩家选择，未声明的字段省略。适配器以 `view.players[].role` 返回实际名单，每席为 `human`、`whale` 或 `bot`。至少有一席本地玩家，至多一席本地 AI，席位索引在本局内稳定。父插件复核名单后按角色调度，无机器人席的游戏可以省略 `bot`。共享游戏桌和重开入口都使用这套接口。
+
+未邀请本地 AI 的桌只保存本地对局，桌聊、机器人回合和结算均不会触发本地 AI 调用或写回感想。受邀时按开局时的平台感想设置结算，也可以传布尔值 `keepReflection` 指定本局的偏好。旧局按存档恢复实际名单。固定席旧游戏仍使用无参 `newGame()`，未邀请时其预留角色可由本地玩家操作。
 
 每款游戏在自己的宿主标签下注册可用页面，路径如 `/plugins/games/whale-bay/table`。注册游戏后，可调用 `games.getTablePage(id)` 取得该游戏专用的桌面 HTML。进入标签时读取当前会话的对局。只有玩家明确点「开一桌」才创建新局。旧版 `/plugins/games/table` 直达链接继续可用。
 
@@ -31,12 +43,12 @@ await ctx.get('games').registerGame({ id, title }, { newGame, view, act, bot }, 
 
 | 方法 | 结果 |
 | --- | --- |
-| newGame() | 初始私有规则状态，随机性由子插件管理 |
+| newGame(seating?) | 创建初始私有规则状态。支持席位配置的游戏接收本局邀请和机器人数，随机性由子插件管理 |
 | view(state) | 当前玩家可见的棋盘、玩家、回合、骰子、排名和可用动作的 id 与 label |
 | act(state, actionId) | 新的 state 和已经发生的 events 字符串列表。验证该状态确实允许此动作 |
 | bot(state) | 当前内置玩家选定的合法动作 id |
 
-桌游视图字段为 `board, players, current, round, rounds, finished, dice, actions, rankings`。第 0 席为本地玩家，第 1 席为当前会话的鲸鲸，第 2、3 席为内置玩家。人类动作须携带所见棋盘的 version；父插件复核席位和版本，持久化后才报告成功。程序重启保留骰子、购买选择和已经发生的动作。
+桌游视图字段为 `board, players, current, round, rounds, finished, dice, actions, rankings`。公开对局的 `roles` 数组按席位列出本局实际操作者。人类动作须携带所见棋盘的 version；父插件复核席位和版本，持久化后才报告成功。程序重启保留骰子、购买选择和已经发生的动作。
 
 对局 ID 与开局会话绑定。父插件传给鲸鲸的局面只包含公开信息；子插件私有随机种子及其他会话的存档不对模型开放。已选择保留的感想通过幂等的宿主经历接口写回；宿主单条经历上限 500 个 Unicode 码点，较长感想分段保存，本地保留连续原文。
 

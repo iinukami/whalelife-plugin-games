@@ -68,7 +68,8 @@ async function checkGameAccess({ app, origin, api, request, catalog, post, wait,
   const lifetime = new AbortController();
   const gameId = 'frame-fixture';
   const service = app.runtime.services.get('games').value;
-  const declaration = { id: gameId, title: '画面授权测试', capabilities: [
+  const declaration = { id: gameId, title: '画面授权测试',
+    seating: {inviteWhale:{default:true}, botCount:{min:0,max:1,defaultWithWhale:1,defaultWithoutWhale:0}}, capabilities: [
     { id: 'visual', required: true }, { id: 'input', required: false },
   ] };
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ/gAAAAASUVORK5CYII=';
@@ -76,16 +77,17 @@ async function checkGameAccess({ app, origin, api, request, catalog, post, wait,
   const actions = [];
   const adapter = {
     newGame: () => ({ finished: false }),
-    view: state => ({ ...state, current: 1, round: 1, rounds: 1, players: [{name:'一号'}, {name:'二号'}],
+    view: state => ({ ...state, current: 2, round: 1, rounds: 1, players: [
+      {name:'一号',role:'human'}, {name:'二号',role:'bot'}, {name:'三号',role:'whale'}],
       actions: state.finished ? [] : [{id:'finish', label:'完成'}] }),
     act: (state, id) => { assert.equal(id,'finish'); actions.push('act'); return {state:{finished:true},events:['已完成']}; },
-    bot: () => { throw Error('这局没有内置玩家'); },
+    bot: () => { throw Error('这一局从鲸鲸的回合开始'); },
     getFrame: (view, {signal}) => {
-      assert.equal(view.current, 1); signal.throwIfAborted(); actions.push('frame'); return frame;
+      assert.equal(view.current, 2); signal.throwIfAborted(); actions.push('frame'); return frame;
     },
   };
   const permission = (allowed, capability = 'visual') => ({op:'permission', gameId, capability, allowed});
-  const start = {op:'start', gameId, keepReflection:false};
+  const start = {op:'start', gameId, keepReflection:false, seating:{inviteWhale:true,botCount:1}};
   await service.registerGame(declaration,adapter,lifetime.signal);
   try {
     const capabilities = async () => (await catalog()).access.games.find(g => g.id === gameId).capabilities;
@@ -128,6 +130,7 @@ async function checkGameAccess({ app, origin, api, request, catalog, post, wait,
       const hasFrame = messages.some(m => Array.isArray(m.content) && m.content.some(p =>
         p.type === 'image_url' && p.image_url.url === 'data:image/png;base64,' + png));
       if (hasFrame) return reply(JSON.stringify({action:'finish'}));
+      if (messages.at(-1).role === 'tool') assert.equal(JSON.parse(messages.at(-1).content).result.seat,2);
       const name = messages.at(-1).role === 'tool' ? 'games_view_frame' : 'games_table_now';
       return reply('',[{id:'test-' + name,name,arguments:'{}'}]);
     };
@@ -146,7 +149,43 @@ async function checkGameAccess({ app, origin, api, request, catalog, post, wait,
   } finally { lifetime.abort(); }
 }
 
-test('isolated WhaleLife host plays a complete four-player game, reopens it and respects the memory choice',
+async function playWithoutWhale({app, gameId, post, read, wait}) {
+  let calls = 0;
+  const previousChat = app.llm.chat;
+  app.llm.chat = () => { calls++; throw Error('此桌没有邀请本地 AI'); };
+  try {
+    for (const bots of [0, 3]) {
+      const command = {op:'start', gameId};
+      if (bots) command.seating = {inviteWhale:false, botCount:bots};
+      await post(command);
+      let match = (await read()).active;
+      const roles = ['human', ...Array(bots).fill('bot')];
+      assert.deepEqual(match.roles, roles);
+      assert.deepEqual(match.view.players.map(player => player.role), roles);
+      assert.equal(match.keepReflection,false);
+      const message = '没有邀请鲸鲸的桌聊';
+      await post({op:'chat',id:match.id,text:message});
+      for (let step = 0; ; step++) {
+        match = (await wait(snapshot => !snapshot.busy)).active;
+        assert.equal(calls, 0);
+        if (match.finished) break;
+        assert.ok(step < 20, 'the human has at most two decisions each round');
+        assert.equal(match.view.current, 0);
+        await post({op:'action',id:match.id,version:match.version,action:match.view.actions[0].id});
+      }
+      assert.equal(match.reflectionStatus,'off');
+      assert.equal(match.reflection,undefined);
+      const replay = (await read('?id=' + match.id)).match;
+      assert.deepEqual(replay.roles, roles);
+      assert.equal(replay.view.rankings.length,roles.length);
+      assert.deepEqual(replay.events.filter(e => e.kind === 'chat').map(e => [e.seat,e.text]), [[0,message]]);
+      assert.deepEqual(new Set(replay.moves.filter(move => move.seat !== null).map(move => move.seat)),
+        new Set(roles.keys()));
+    }
+  } finally { app.llm.chat = previousChat; }
+}
+
+test('isolated WhaleLife host plays solo, with bots or with an invited whale, and preserves each roster',
   { timeout: 180_000 }, async t => {
     assert.ok(process.env.WHALELIFE_HOST, 'WHALELIFE_HOST must point to the host source checkout');
     const host = pathToFileURL(resolve(process.env.WHALELIFE_HOST, 'core', 'index.ts'));
@@ -297,12 +336,17 @@ test('isolated WhaleLife host plays a complete four-player game, reopens it and 
     assert.equal(initialTable.hearing, false, 'the complete game remains available without an audio plugin');
     const bay = initialTable.games.find(g => g.id === 'whale-bay');
     assert.equal(bay?.renderer, boardAssets[0].path, 'the game table receives the registered child renderer');
+    assert.equal(bay.seating.botCount.max, 8);
     const listing = { id: bay.id, title: bay.title, category: bay.category };
     assert.deepEqual(await catalog(), { games: [listing], active: null, history: [], settings: { keepReflection: true },
       access: { games: [], hearing: { providerId:'vision', providerName:'视听理解', available:false } } });
     for (const keepReflection of [null, 'false']) {
       const invalid = await request(api, { op: 'start', gameId: bay.id, keepReflection });
       assert.equal(invalid.status, 400);
+    }
+    for (const seating of [{inviteWhale:'false'}, {inviteWhale:false, botCount:9}]) {
+      const invalid = await request(api, {op:'start',gameId:bay.id,seating});
+      assert.equal(invalid.status,400);
     }
     assert.equal((await catalog()).active, null);
 
@@ -331,9 +375,11 @@ test('isolated WhaleLife host plays a complete four-player game, reopens it and 
     await openTab(child, gamePath, 'game');
     await checkBoardAssets();
 
+    await playWithoutWhale({app,gameId:bay.id,post,read,wait});
     const play = async (keepReflection, overrides = {}) => {
-      await post({ op: 'start', gameId: 'whale-bay', ...overrides });
+      await post({ op: 'start', gameId: 'whale-bay', seating:{inviteWhale:true,botCount:2}, ...overrides });
       let board = (await read()).active;
+      assert.deepEqual(board.roles, ['human','whale','bot','bot']);
       assert.equal(board.keepReflection, keepReflection);
       if (keepReflection) await post({ op: 'settings', keepReflection: false });
       assert.equal(board.view.players.length, 4);

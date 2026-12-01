@@ -4,9 +4,11 @@
  */
 import { randomUUID } from 'node:crypto';
 import { gameCapabilities, GameAccess } from './access.mjs';
+import { matchRoles, newRoster, seatedView, seatingChoice, seatingSpec } from './seating.mjs';
 
 function publicMatch(match, replay = false) {
-  const { state, sessionId, seenChat, personaId, moves, ...visible } = match;
+  const { state, sessionId, seenChat, personaId, moves, legacyLocalControl, ...visible } = match;
+  visible.roles = matchRoles(match);
   return replay ? { ...visible, moves } : visible;
 }
 
@@ -20,11 +22,15 @@ function snapshot(match, seat, action, round) {
 }
 
 function latestChat(match) {
-  return match.events.findLast(event => event.kind === 'chat' && event.seat === 0)?.seq ?? 0;
+  const roles = matchRoles(match);
+  return match.events.findLast(event => event.kind === 'chat' && roles[event.seat] === 'human')?.seq ?? 0;
 }
 
 function nextTask(match) {
-  if (!match.finished && match.view.current !== 0) return match.view.current === 1 ? 'turn' : 'bot';
+  const roles = matchRoles(match);
+  if (!match.finished && roles[match.view.current] === 'bot') return 'bot';
+  if (!roles.includes('whale')) return null;
+  if (!match.finished && roles[match.view.current] === 'whale') return 'turn';
   if (!match.finished && latestChat(match) > match.seenChat) return 'chat';
   if (match.finished && match.keepReflection && match.reflectionStatus !== 'saved') {
     return match.reflection ? 'remember' : 'reflection';
@@ -52,7 +58,7 @@ export class Tables {
   }
   registerGame(info, adapter, signal) {
     if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(info?.id) || !info.title?.trim() ||
-        !['newGame', 'act', 'bot', 'view'].every(key => typeof adapter?.[key] === 'function')) {
+        !['newGame', 'act', 'view'].every(key => typeof adapter?.[key] === 'function')) {
       throw Error('游戏注册资料或操作接口不完整');
     }
     signal.throwIfAborted();
@@ -62,6 +68,7 @@ export class Tables {
     }
     const game = { id: info.id, title: info.title, adapter, signal,
       capabilities: gameCapabilities(info.capabilities, adapter),
+      seating: seatingSpec(info.seating),
       renderer: info.renderer,
       category: String(info.category || ''), description: String(info.description || ''),
       tags: Array.isArray(info.tags) ? info.tags.filter(tag => typeof tag === 'string') : [] };
@@ -96,25 +103,31 @@ export class Tables {
       active: match && publicMatch(match), history, busy, error, settings: this.archive.settings };
   }
   async replay(sessionId, id) { return publicMatch(await this.archive.read(sessionId, id), true); }
-  async start(sessionId, gameId, requestedReflection) {
+  async start(sessionId, gameId, requestedReflection, seating) {
     return this.serialize(async () => {
-      const keepReflection = requestedReflection === undefined ? this.archive.settings.keepReflection : requestedReflection;
-      if (typeof keepReflection !== 'boolean') throw Error('感想设置需要开或关');
+      const reflection = requestedReflection === undefined ? this.archive.settings.keepReflection : requestedReflection;
+      if (typeof reflection !== 'boolean') throw Error('感想设置需要开或关');
       const previous = this.archive.history(sessionId)[0];
       if (previous) {
         const match = await this.archive.read(sessionId, previous.id);
         if (!match.finished || nextTask(match)) throw Error('请先完成当前对局及局后感想');
       }
       const game = this.game(gameId);
-      await this.access.checkRequired(game);
+      const choice = seatingChoice(game.seating, seating);
+      if (choice.inviteWhale) await this.access.checkRequired(game);
       game.signal.throwIfAborted();
-      const state = await game.adapter.newGame();
-      const view = await game.adapter.view(state);
+      const state = game.seating ? await game.adapter.newGame(choice) : await game.adapter.newGame();
+      const initial = await game.adapter.view(state);
+      const roles = newRoster(game, initial, choice);
+      const legacyLocalControl = !game.seating && !choice.inviteWhale;
+      const view = seatedView(initial, roles, legacyLocalControl);
+      game.signal.throwIfAborted();
+      const keepReflection = choice.inviteWhale && reflection;
       const match = { id: randomUUID(), sessionId, gameId, title: game.title,
-        startedAt: new Date().toISOString(), state, view, version: 1, events: [], moves: [],
+        startedAt: new Date().toISOString(), state, view, roles, legacyLocalControl, version: 1, events: [], moves: [],
         keepReflection, reflectionStatus: keepReflection ? 'pending' : 'off',
-        seenChat: 0, finished: false };
-      note(match, 'system', null, '四位玩家已入座');
+        seenChat: 0, finished: view.finished === true };
+      note(match, 'system', null, roles.length + ' 位玩家已入座');
       snapshot(match, null, '开桌', view.round);
       await this.archive.save(match);
       return match.id;
@@ -122,11 +135,12 @@ export class Tables {
   }
   async move(match, action, seat) {
     const game = this.game(match.gameId);
+    const roles = matchRoles(match);
     const selected = match.view.actions.find(item => item.id === action);
     if (match.finished || match.view.current !== seat || !selected) throw Error('这一步已失效，请查看最新棋盘');
     const round = match.view.round;
     const result = await game.adapter.act(match.state, action);
-    const updatedView = await game.adapter.view(result.state);
+    const updatedView = seatedView(await game.adapter.view(result.state), roles, match.legacyLocalControl);
     game.signal.throwIfAborted();
     note(match, 'action', seat, result.events.length ? result.events.join(' ') : selected.label);
     match.state = result.state;
@@ -152,7 +166,9 @@ export class Tables {
         delete match.reflection;
       } else if (command.op === 'action') {
         if (command.version !== match.version) throw Error('棋盘已更新，请在最新棋盘上选择');
-        await this.move(match, command.action, 0);
+        const seat = match.view.current;
+        if (matchRoles(match)[seat] !== 'human') throw Error('现在不是本地玩家的回合');
+        await this.move(match, command.action, seat);
       } else if (command.op === 'chat') {
         const requestId = command.requestId;
         if (requestId !== undefined && (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{1,80}$/.test(requestId))) {
@@ -167,7 +183,7 @@ export class Tables {
         if (typeof command.text !== 'string' || !command.text.trim() || command.text.length > 2000) {
           throw Error('桌聊请填写 1 至 2000 字');
         }
-        note(match, 'chat', 0, command.text.trim());
+        note(match, 'chat', matchRoles(match).indexOf('human'), command.text.trim());
         if (requestId) match.events.at(-1).requestId = requestId;
       } else throw Error('未知操作');
       await this.archive.save(match);
@@ -230,7 +246,7 @@ export class Tables {
         } else {
           if (mode !== 'bot') {
             current.seenChat = Math.max(current.seenChat, latestChat(match));
-            if (answer.say) note(current, 'chat', 1, answer.say);
+            if (answer.say) note(current, 'chat', matchRoles(current).indexOf('whale'), answer.say);
           }
           if (mode !== 'chat') await this.move(current, answer.action, match.view.current);
         }

@@ -7,7 +7,6 @@ import { randomUUID } from 'node:crypto';
 const toolName = 'games_table_now';
 const frameToolName = 'games_view_frame';
 const wake = `这是游戏平台发起的一次临时任务。请先用空参数调用 ${toolName}，按照它给出的本轮说明返回 JSON。无法调用时只答“游戏工具未读取”。`;
-const seat = 1;
 const instructions = {
   turn: '轮到你操作。从 view.actions 中选一个 id，返回 {"action":"该 id"}。你也可以加 say 字段在桌边发言。',
   chat: '有人在桌边说话。想回应就返回 {"say":"你的话"}，想保持安静就返回 {}。此轮没有游戏操作。',
@@ -111,6 +110,8 @@ export function createWhale(ctx) {
       const frameReader = hasFrameTool && mode === 'turn' ? readFrame : undefined;
       if (frameRequired && !frameReader) throw Error('本回合需要获准的游戏画面');
       if (!match?.view || !Array.isArray(match.events)) throw Error('缺少本轮游戏局面');
+      const seat = match.roles ? match.roles.indexOf('whale') : 1;
+      if (seat < 0) throw Error('本局未邀请本地 AI');
       const table = {
         mode, seat, game: match.title, startedAt: match.startedAt, endedAt: match.endedAt,
         instruction: instructions[mode] + tableGuidance,

@@ -10,6 +10,7 @@ const linkedReplay = !childGame ? new URL(location.href).searchParams.get('repla
 const seatMarks = ['◆', '●', '▲', '■'];
 const panels = ['lobby', 'table', 'history-panel'];
 const renderers = new Map();
+const seatingDrafts = new Map();
 let data;
 let screen = 'play';
 let replayMatch = null;
@@ -50,12 +51,69 @@ function requiredAccess(gameId) {
 }
 
 function accessHelp(items) {
-  const info = el('p','occupied','游戏需要' + items.map(item => '「' + item.label + '」').join('、') + '。');
+  const info = el('p','occupied','邀请本地 AI 需要' + items.map(item => '「' + item.label + '」').join('、') + '。');
   const link = el('a','','在游戏大厅查看接入授权');
   link.href = '/#plugin:games';
   link.target = '_top';
   info.append(link);
   return info;
+}
+
+function startForm(game, label, buttonClass) {
+  const draft = seatingDrafts.get(game.id) ?? { inviteWhale: false };
+  seatingDrafts.set(game.id, draft);
+  const form = el('form','table-start');
+  form.setAttribute('aria-label',game.title + '开桌');
+  const controls = el('div','seat-controls');
+  const invite = el('input');
+  invite.name = 'inviteWhale';
+  invite.type = 'checkbox';
+  invite.checked = draft.inviteWhale;
+  invite.disabled = mutation;
+  const inviteLabel = el('label');
+  inviteLabel.append(invite,document.createTextNode('邀请本地 AI'));
+  controls.append(inviteLabel);
+
+  const limits = game.seating?.botCount;
+  const count = el('input');
+  if (limits) {
+    count.name = 'botCount';
+    count.type = 'number';
+    count.min = limits.min;
+    count.max = limits.max;
+    count.step = '1';
+    count.required = true;
+    count.disabled = mutation;
+    count.addEventListener('input', () => { draft.botCount = count.value; });
+    const botLabel = el('label');
+    botLabel.append(document.createTextNode('内置机器人'),count);
+    controls.append(botLabel);
+  }
+  const missing = requiredAccess(game.id);
+  const help = missing.length ? accessHelp(missing) : null;
+  const start = el('button',buttonClass,label);
+  start.type = 'submit';
+  function update() {
+    if (limits) count.value = draft.botCount ?? (invite.checked ? limits.defaultWithWhale : limits.defaultWithoutWhale);
+    if (help) help.hidden = !invite.checked;
+    start.disabled = !canStart() || Boolean(invite.checked && missing.length);
+  }
+  invite.addEventListener('change', () => {
+    draft.inviteWhale = invite.checked;
+    update();
+  });
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    if (start.disabled) return;
+    const seating = {inviteWhale:invite.checked};
+    if (limits) seating.botCount = count.valueAsNumber;
+    void send({op:'start',gameId:game.id,seating});
+  });
+  update();
+  form.append(controls);
+  if (help) form.append(help);
+  form.append(start);
+  return form;
 }
 
 function atThisEntry(item) {
@@ -238,11 +296,7 @@ function renderLobby() {
       copy.append(el('p','occupied','当前桌已由《' + current.title + '》占用。完成对局及结算后可以开新桌。'),
         gameLink(current.gameId,current.finished ? '查看结算' : '继续对局'));
     } else {
-      const missing = requiredAccess(game.id);
-      if (missing.length) copy.append(accessHelp(missing));
-      const join = button('开一桌　→','start',() => send({op:'start',gameId:game.id}));
-      join.disabled = !canStart() || Boolean(missing.length);
-      copy.append(join);
+      copy.append(startForm(game,'开一桌　→','start'));
     }
     card.append(copy);
     root.append(card);
@@ -312,22 +366,17 @@ function renderSettlement(match) {
     keep.addEventListener('change',() => send({op:'settings',keepReflection:keep.checked}));
     nextSetting.append(keep,document.createTextNode('下一局带回游戏感想'));
     if (!childGame) result.append(nextSetting);
-    const choices = el('div','action-buttons');
     for (const game of games) {
       const label = games.length === 1 && game.id === match.gameId ? '再开一桌' : '开桌 · ' + game.title;
-      const restart = button(label,'primary',() => send({op:'start',gameId:game.id}));
-      const missing = requiredAccess(game.id);
-      if (missing.length) result.append(accessHelp(missing));
-      restart.disabled = !canStart() || Boolean(missing.length);
-      choices.append(restart);
+      result.append(startForm(game,label,'primary'));
     }
-    result.append(choices);
   }
 }
 
 function renderTable(match) {
   if (match.id !== tableId) {
     tableId = match.id;
+    seatingDrafts.delete(match.gameId);
     chatAttempt = null;
     $('rules').open = false;
     $('chat-input').value = '';
@@ -340,8 +389,11 @@ function renderTable(match) {
   drawGame(match,'renderPlayers',{root:$('players')});
   drawGame(match,'renderBoard',{board:$('board'),details:$('board-detail')});
   renderChat(match);
-  const mine = match.view.current === 0;
-  $('action-heading').textContent = match.finished ? '对局结算' : mine ? '轮到你了' : playerName(match,match.view.current) + ' 的回合';
+  const current = match.view.current;
+  const mine = match.roles ? match.roles[current] === 'human' : current === 0;
+  const humanSeatCount = match.roles?.filter(role => role === 'human').length ?? 1;
+  const who = mine && humanSeatCount === 1 ? '轮到你了' : playerName(match,current) + ' 的回合';
+  $('action-heading').textContent = match.finished ? '对局结算' : who;
   $('action-status').textContent = match.finished ? '' : mine ? '选择你的行动' : data.error ? '行动暂停' : '等待行动…';
   const actions = $('actions');
   actions.replaceChildren();
@@ -354,7 +406,7 @@ function renderTable(match) {
   }
   if (data.error) {
     const missing = requiredAccess(match.gameId);
-    if (missing.length) actions.append(accessHelp(missing));
+    if (missing.length && (!match.roles || match.roles.includes('whale'))) actions.append(accessHelp(missing));
     const retry = button('重试','quiet',() => send({op:'retry',id:match.id}));
     retry.disabled = mutation || data.busy;
     actions.append(el('span','error',data.error),retry);
