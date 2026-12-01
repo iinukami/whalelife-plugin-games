@@ -4,6 +4,7 @@
  */
 const seatMarks = ['◆','●','▲','■'];
 const selections = new WeakMap();
+const wheelGuards = new WeakSet();
 
 function el(tag, className, content) {
   const element = document.createElement(tag);
@@ -67,6 +68,43 @@ function die(value, label) {
   return wrap;
 }
 
+function tableSizeControl() {
+  const standalone = el('a','table-size','在独立页面打开棋桌');
+  standalone.href = '/plugins/games/whale-bay/table';
+  standalone.target = '_blank';
+  standalone.rel = 'noopener';
+  const embedded = window.self !== window.top;
+  if (!document.fullscreenEnabled) return embedded ? standalone : null;
+
+  const control = button('','table-size',async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch {
+      if (embedded) control.replaceWith(standalone);
+      else control.textContent = '请用浏览器全屏键 F11';
+    }
+  });
+  // CSS follows the native fullscreen state, including exits through Escape.
+  control.append(el('span','maximize-label','最大化棋桌'),el('span','restore-label','还原棋桌'));
+  return control;
+}
+
+function guardTableWheel(board) {
+  const table = board.closest('#table');
+  if (!table || wheelGuards.has(table)) return;
+  wheelGuards.add(table);
+  // Chromium can send wheel input straight to the host when the iframe fits its contents.
+  table.addEventListener('wheel',event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
+    const page = document.scrollingElement;
+    if (!page || page.scrollHeight > page.clientHeight + 1 || !board.querySelector('.whale-bay-view')) return;
+    const pane = event.target.closest('.chat-stream, textarea, .rules[open] p');
+    if (pane && (event.deltaY < 0 ? pane.scrollTop > 0 : pane.scrollTop + pane.clientHeight < pane.scrollHeight - 1)) return;
+    event.preventDefault();
+  },{passive:false});
+}
+
 // Start at the lower left corner, then move clockwise around the board.
 function cellPosition(index) {
   if (index < 5) return [5-index,1];
@@ -96,6 +134,12 @@ export function renderBoard({match,board,details}) {
     for (const [index,value] of view.dice.entries()) dice.append(die(value,index ? '本回合新骰' : '桌上留骰'));
     center.append(dice);
   } else center.append(el('span','board-end','对局结束'));
+  const liveTable = board.id === 'board';
+  if (liveTable) {
+    guardTableWheel(board);
+    const sizeControl = tableSizeControl();
+    if (sizeControl) center.append(sizeControl);
+  }
   const children = [center];
   view.board.forEach((tile,i) => {
     const text = describeTile(match,i);
@@ -121,7 +165,10 @@ export function renderBoard({match,board,details}) {
   });
   const grid = el('div','board');
   grid.append(...children);
+  const sizeHadFocus = liveTable && board.contains(document.activeElement) &&
+    document.activeElement.classList.contains('table-size');
   mount(board,grid);
+  if (sizeHadFocus) center.querySelector('.table-size')?.focus({preventScroll:true});
   const selection = selections.get(board);
   if (selection?.id === match.id && view.board[selection.index]) {
     details.textContent = describeTile(match,selection.index);
