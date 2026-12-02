@@ -28,7 +28,7 @@ nav a { display: inline-block; padding: .55rem .2rem .7rem; border-bottom: 2px s
 nav a[aria-current] { color: var(--accent); border-color: currentColor; font-weight: 650; }
 nav a:hover { color: var(--accent); }
 section, #loading, .notice { margin-top: 1.5rem; }
-.count, small, .empty, #loading, .search span, #setting-status { color: var(--muted); }
+.count, small, .empty, #loading, .search span, .setting-status { color: var(--muted); }
 .count, small, .search span { font-size: .85rem; }
 .count, .search { margin-bottom: .65rem; }
 .entries { list-style: none; padding: 0; }
@@ -44,13 +44,15 @@ small { display: block; margin-top: .2rem; line-height: 1.55; }
 .search { display: grid; gap: .45rem; width: min(100%, 24rem); }
 input[type=search] { font: inherit; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 7px; padding: .5rem .7rem; width: 100%; }
 .context-setting { min-width: 0; margin: 0; padding: 0; border: 0; }
+.setting-status + .context-setting { margin-top: 1.5rem; }
 .context-setting legend { padding: 0; font-size: 1.15rem; font-weight: 700; }
 .context-setting p { margin: .45rem 0 .8rem; color: var(--muted); line-height: 1.6; }
 .context-setting label { display: flex; align-items: baseline; gap: .65rem; padding: .7rem .85rem; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
 .context-setting label + label { margin-top: .4rem; }
 .context-setting label:has(input:checked) { border-color: var(--accent); background: var(--tint); }
+.context-setting label:has(input:disabled) { cursor: default; }
 .context-setting input { flex: none; margin: 0; accent-color: var(--accent); }
-#setting-status:not(:empty) { margin-top: .8rem; font-size: .9rem; }
+.setting-status:not(:empty) { margin-top: .8rem; font-size: .9rem; }
 .provider-hint, .requirement, #access-status:not(:empty) { font-size: .86rem; line-height: 1.6; color: var(--muted); }
 .provider-hint { padding: .75rem 1rem; margin-top: .9rem; border-radius: 8px; background: var(--wash); }
 .requirement { margin-top: .3rem; }

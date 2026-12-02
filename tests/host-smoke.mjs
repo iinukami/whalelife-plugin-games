@@ -11,10 +11,11 @@ import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fixtureInfo } from './fixtures/table-adapter.mjs';
 import { checkSharedComposer } from './fixtures/shared-composer.mjs';
+import { assertIsolatedRequest, checkSupportedInputMode, contextMarkers } from './fixtures/input-context.mjs';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
 const scratch = resolve(project, '.artifacts', 'tests');
-const priorConversation = '日常聊天夹具：昨天在码头捡到了贝壳。';
+const {priorConversation, priorFact, priorLocalFact, basePersona} = contextMarkers;
 const playerChat = '本局桌聊夹具：记得那家海风书店。';
 const whaleChat = '鲸鲸的桌聊夹具：我去下一条街。';
 const afterChat = '局后问题夹具：刚才为什么那样选？';
@@ -58,6 +59,7 @@ function reply(text = '', toolCalls = []) {
 function fixtureModel() {
   let counter = 0;
   const seen = new Set();
+  const fullModesWithTableChat = new Set();
   let afterGame;
   let postgameReplies = 0;
   let ordinary = true;
@@ -67,7 +69,10 @@ function fixtureModel() {
       afterGame = JSON.stringify(messages);
       return reply('收到。');
     }
-    assert.ok(JSON.stringify(messages).includes(priorConversation), '鲸鲸在游戏里沿用原聊天历史');
+    const actualPrompt = JSON.stringify(messages);
+    for (const marker of [priorConversation, priorFact, priorLocalFact, basePersona]) {
+      assert.ok(actualPrompt.includes(marker), 'full game input omitted a seeded host context marker');
+    }
     const last = messages.at(-1);
     if (last.role !== 'tool') {
       return reply('', [{ id: 'mock-game-' + ++counter, name: 'games_table_now', arguments: '{}' }]);
@@ -79,6 +84,7 @@ function fixtureModel() {
     if (table.game === fixtureInfo.title) {
       assert.deepEqual(table.view.fixturePerspective, {player:'测试席2', mode:table.mode});
       assert.equal(Object.hasOwn(table.view, 'board'), false);
+      if (table.events.some(e => e.text === playerChat)) fullModesWithTableChat.add(table.mode);
     }
     if (table.mode === 'postgame') {
       assert.ok(table.events.some(e => e.phase === 'postgame' && e.text === afterChat));
@@ -92,7 +98,7 @@ function fixtureModel() {
     assert.ok(action?.id);
     return reply(JSON.stringify({ action: action.id, say: whaleChat }));
   };
-  return { chat, seen, ordinary: value => { ordinary = value; }, lastContext: () => afterGame,
+  return { chat, seen, fullModesWithTableChat, ordinary: value => { ordinary = value; }, lastContext: () => afterGame,
     postgameReplies: () => postgameReplies };
 }
 
@@ -117,6 +123,45 @@ async function checkPostgame({id, post, wait, read, request, api, model}) {
     assert.deepEqual(replay[field], before[field], 'postgame chat changed ' + field);
   }
   return command;
+}
+
+async function checkUnavailableTableMode({app, root, request, api, catalog, read, post, wait}) {
+  const {active} = await read();
+  assert.ok(active.finished);
+  const data = join(root, 'plugins/games/data');
+  const gameFile = join(data,'matches',active.id + '.json');
+  const settingsFile = join(data,'settings.json');
+  // Simulate returning to this host with a table/default saved under a capable host.
+  await app.runtime.action('games','stop');
+  const saved = JSON.parse(await readFile(gameFile,'utf8'));
+  await writeFile(gameFile,JSON.stringify({...saved, inputContextMode:'table'}));
+  const settings = JSON.parse(await readFile(settingsFile,'utf8'));
+  await writeFile(settingsFile,JSON.stringify({...settings, inputContextMode:'table'}));
+  let calls = 0;
+  app.llm.chat = async () => { calls++; throw Error('模型输入隔离失败'); };
+  await app.runtime.action('games','start');
+  assert.equal((await read()).active.inputContextMode,'table');
+  assert.equal((await catalog()).settings.inputContextMode,'table');
+  await post({op:'settings',contextMode:'summary'});
+  assert.equal((await catalog()).settings.inputContextMode,'table');
+  const start = {op:'start',gameId:fixtureInfo.id,seating:{inviteWhale:true,botCount:0}};
+  assert.equal((await request(api,start)).status,400,'an invited whale needs an isolated host execution');
+  assert.equal((await read()).active.id,active.id);
+  await post({op:'chat',id:active.id,text:'仅本桌旧局的局后提问',requestId:'scope-guard'});
+  const paused = await wait(state => state.active.id === active.id && !state.busy && state.error);
+  assert.equal(paused.active.events.at(-1).text,'仅本桌旧局的局后提问');
+  assert.equal(paused.active.inputContextMode,'table');
+  assert.equal(calls,0,'unavailable isolation never sends a fallback full-context request');
+  await post({...start,seating:{inviteWhale:false,botCount:0}});
+  const solo = (await read()).active;
+  assert.equal(solo.inputContextMode,'table');
+  assert.deepEqual(solo.roles,['human']);
+  await post({op:'settings',inputContextMode:'full'});
+  await app.runtime.action('games','reload');
+  assert.equal((await catalog()).settings.inputContextMode,'full');
+  assert.equal((await read()).active.inputContextMode,'table','input choice is immutable after opening');
+  assert.equal((await read('?id=' + active.id)).match.inputContextMode,'table');
+  assert.equal(calls,0);
 }
 
 async function checkGameAccess({ app, origin, api, request, catalog, post, wait, read, cookie, oldId, session }) {
@@ -208,7 +253,24 @@ async function checkGameAccess({ app, origin, api, request, catalog, post, wait,
     assert.deepEqual(await transcript.json(),{text:afterChat});
     assert.deepEqual(hearing,['offer','transcribe','release']);
     assert.deepEqual((await read('?id=' + oldId)).match, oldBefore, 'transcription is a draft until sent');
-    app.llm.chat = async ({messages}) => {
+    const isolated = (await catalog()).inputContext.tableAvailable;
+    if (isolated) {
+      await post({op:'settings',inputContextMode:'table'});
+      const optional = {...declaration,id:'optional-frame-fixture',capabilities:[{id:'visual',required:false}]};
+      await service.registerGame(optional,{...adapter, view: state => ({...adapter.view(state),
+        actions:state.finished ? [] : [{id:'finish',label:'完成'}]})},lifetime.signal);
+      app.llm.chat = async request => {
+        assertIsolatedRequest(request,['games_table_now']);
+        if (request.messages.at(-1).role === 'tool') return reply('{"action":"finish"}');
+        return reply('',[{id:'optional-table',name:'games_table_now',arguments:'{}'}]);
+      };
+      await post({...start,gameId:optional.id});
+      await wait(s => !s.busy && s.active.gameId === optional.id && s.active.finished);
+      assert.deepEqual(actions.splice(0),['act'],'another game’s visual grant did not expose this frame');
+    }
+    app.llm.chat = async request => {
+      if (isolated) assertIsolatedRequest(request, ['games_table_now','games_view_frame']);
+      const {messages} = request;
       const hasFrame = messages.some(m => Array.isArray(m.content) && m.content.some(p =>
         p.type === 'image_url' && p.image_url.url === 'data:image/png;base64,' + png));
       if (hasFrame) return reply(JSON.stringify({action:'finish'}));
@@ -228,6 +290,7 @@ async function checkGameAccess({ app, origin, api, request, catalog, post, wait,
     assert.ok((await capabilities())[0].inactive);
     await post(permission(false));
     assert.equal((await catalog()).access.games.length,0);
+    if (isolated) await post({op:'settings',inputContextMode:'full'});
   } finally { lifetime.abort(); }
 }
 
@@ -305,6 +368,7 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     } else await installProgram(join(root, 'plugins', 'games'));
     await installFixture(join(root, 'plugins', 'games'));
     await mkdir(join(root, 'config'));
+    await writeFile(join(root,'fixture.md'),basePersona);
     await writeFile(join(root, 'config', 'config.json'), JSON.stringify({
       log: { level: 'warn' }, web: { host: '127.0.0.1', port: 0 },
       providers: [{ id: 'fixture', base_url: 'http://127.0.0.1:1/v1' }],
@@ -323,6 +387,8 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     const model = fixtureModel();
     app.llm.chat = model.chat;
     const session = await app.sessions.current();
+    await app.memory.addFact(priorFact);
+    await app.memoryEngine.saveLocalFacts(session,priorLocalFact);
     await app.sessions.chat(session, priorConversation, () => {});
     model.ordinary(false);
     const origin = 'http://127.0.0.1:' + app.web.server.address().port;
@@ -410,8 +476,27 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     const game = initialTable.games.find(g => g.id === fixtureInfo.id);
     assert.deepEqual(game.seating, fixtureInfo.seating);
     const listing = { id: game.id, title: game.title, category: game.category };
-    assert.deepEqual(await catalog(), { games: [listing], active: null, history: [], settings: { keepReflection: true, contextMode: 'summary' },
+    const initial = await catalog();
+    const isolated = initial.inputContext.tableAvailable;
+    assert.equal(typeof isolated,'boolean');
+    if (process.env.WHALELIFE_EXPECT_TABLE_CONTEXT !== undefined) {
+      assert.equal(isolated,process.env.WHALELIFE_EXPECT_TABLE_CONTEXT === 'true','unexpected host isolation capability');
+    }
+    if (!isolated) assert.ok(initial.inputContext.reason?.trim());
+    assert.deepEqual(initialTable.inputContext,initial.inputContext);
+    assert.deepEqual(initial, { games: [listing], active: null, history: [], inputContext: initial.inputContext,
+      settings: { keepReflection: true, contextMode: 'summary', inputContextMode:'full' },
       access: { games: [], hearing: { providerId:'vision', providerName:'视听理解', available:false } } });
+    for (const inputContextMode of isolated ? [null,'recent'] : [null,'recent','table']) {
+      assert.equal((await request(api,{op:'settings',inputContextMode})).status,400);
+    }
+    assert.equal((await request(api,{op:'start',gameId:game.id,inputContextMode:'full'})).status,400,
+      'input defaults belong to the parent lobby');
+    await post({op:'settings',contextMode:'off'});
+    await post({op:'settings',inputContextMode:'full'});
+    await app.runtime.action('games','reload');
+    assert.deepEqual((await catalog()).settings,{keepReflection:false,contextMode:'off',inputContextMode:'full'});
+    await post({op:'settings',contextMode:'summary'});
     for (const keepReflection of [null, 'false']) {
       const invalid = await request(api, { op: 'start', gameId: game.id, keepReflection });
       assert.equal(invalid.status, 400);
@@ -456,6 +541,7 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
       await post({ op: 'start', gameId: game.id, seating:{inviteWhale:true,botCount:2}, ...overrides });
       let board = (await read()).active;
       assert.deepEqual(board.roles, ['human','whale','bot','bot']);
+      assert.equal(board.inputContextMode,'full');
       assert.equal(board.keepReflection, keepReflection);
       if (keepReflection) await post({ op: 'settings', keepReflection: false });
       assert.equal(board.view.players.length, 4);
@@ -530,6 +616,7 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     await writeFile(archivePath, JSON.stringify(Object.fromEntries(oldFields.filter(k => k in currentSave).map(k => [k,currentSave[k]]))));
     await app.runtime.action('games','start');
     model.ordinary(false);
+    assert.equal((await read('?id=' + first)).match.inputContextMode,'full','pre-setting tables inherit full');
     const postgameApi = {post, wait, read, request, api, model};
     const delivered = await checkPostgame({...postgameApi, id:first});
     await checkSharedComposer(await (await request(gamePath)).text(),
@@ -544,6 +631,7 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     assert.equal((await catalog()).settings.keepReflection, false);
     await app.runtime.events.drain();
     assert.deepEqual([...model.seen].sort(), ['chat', 'postgame', 'reflection', 'turn']);
+    assert.deepEqual([...model.fullModesWithTableChat].sort(), ['chat','postgame','reflection','turn']);
     const memory = await app.memoryEngine.state(session);
     const notes = memory.records.filter(row => row.origin?.action === '局后感想');
     assert.ok(notes.length > 1);
@@ -608,5 +696,7 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     await app.sessions.chat(other, '接着聊今天的安排吧。', () => {});
     const otherContext = JSON.stringify(fullTexts.at(-1));
     assert.ok(!otherContext.includes(startMarker) && !otherContext.includes(endMarker));
+    if (isolated) await checkSupportedInputMode({app,catalog,read,post,wait,session,oldId:first,game,reply});
     await checkGameAccess({app,origin,api,request,catalog,post,wait,session,read,cookie,oldId:first});
+    if (!isolated) await checkUnavailableTableMode({app,root,request,api,catalog,read,post,wait});
 });

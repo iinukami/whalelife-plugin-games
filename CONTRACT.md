@@ -1,4 +1,4 @@
-# 游戏平台接口 0.1.7
+# 游戏平台接口 0.1.8
 
 父插件 ID 为 `games`。子插件放在 `sub/<gameId>/`，在自己的 manifest 里声明 `depends: [games]`，拥有自己的启停生命周期。父插件通过宿主的公开服务接收子插件注册。
 
@@ -44,6 +44,15 @@ await ctx.get('games').registerGame({ id, title }, { newGame, view, act, bot }, 
 自绘聊天框在对局结束后读取 `match.chat?.canSendAfterFinish === true`，成立时继续接受文字和已确认的语音转写。读取 `GET /plugins/games/api?id=<对局编号>` 或发送消息均使用原桌编号。平台把局后桌聊追加为 `kind: 'chat', phase: 'postgame'` 事件。原桌邀请过鲸鲸时，真人发言触发原会话、原桌的 `postgame` 临时任务，只接受 `{say: '…'}` 或 `{}`。即使玩家已开新桌，延迟到达的回复也保存到被提问的桌上。
 
 客户端每次新发言生成一个 `requestId`（1 至 80 位英文字母、数字或连字符），发送 `{op: 'chat', id, text, requestId}`。发送结果不明时，重发相同桌号、编号和原文，平台只保存一条发言。鲸鲸已回应或选择沉默时，重发直接返回成功。鲸鲸正在处理该桌时由现有任务继续。上次发言已入档但处理前中断时，重发同一编号可恢复处理。这些规则同样适用于已开新局后的旧桌。同一编号配不同文字会返回错误。旧客户端仍可省略 `requestId`。
+
+## 带入游戏的上下文
+
+每桌的输入范围由父插件大厅设置。用 `POST /plugins/games/api` 发送 `{op:'settings', inputContextMode:'full'}` 或 `{op:'settings', inputContextMode:'table'}`。单独更改此项时，原有局后保留设置继续生效。开新桌会复制当前值，子游戏的开桌请求只须提供游戏及席位配置。公开对局、回放及大厅设置里均以 `inputContextMode` 返回。缺少该字段的旧桌和旧设置沿用 `full`。
+
+- `full`（全量，默认）沿用宿主正常为原会话和受邀人格提供的上下文。
+- `table`（仅本桌）沿用受邀人格、模型与原会话执行队列。从 AI 行动、桌聊、原桌局后聊天到撰写总结，每次临时执行均使用 `context:{mode:'isolated',tools:['games_table_now']}`。本回合已获准取图时才加上 `games_view_frame`。通过本桌工具读取公开规则、局面、桌聊或较早事件。宿主负责在模型的每次请求和工具执行时隔离普通历史、记忆与其他工具。
+
+大厅接口和游戏状态接口均返回 `inputContext.tableAvailable`。不可用时带有 `reason`。能力要求为 `ctx.sessions.isolatedContext === true`，并具备临时执行、临时工具接口。正式宿主 0.1.8 缺少该能力，选择仅本桌会返回错误。曾选仅本桌的存档在缺少此能力的宿主上仍可回看，使用 AI 的任务会暂停。纯本地开桌照常可用。
 
 ## 局后上下文
 

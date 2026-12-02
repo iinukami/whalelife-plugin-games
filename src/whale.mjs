@@ -3,6 +3,9 @@
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
 import { randomUUID } from 'node:crypto';
+import { inputContextMode } from './archive.mjs';
+
+export const tableContextUnavailable = '当前宿主缺少保留鲸鲸人格并隔离会话历史和记忆的接口，暂时无法使用仅本桌。';
 
 const toolName = 'games_table_now';
 const frameToolName = 'games_view_frame';
@@ -74,6 +77,7 @@ export function createWhale(ctx) {
     const job = pending.get(session?.origin?.action);
     // The host supplies this routing. The model never selects a session, game, or frame source.
     if (!job || job.signal.aborted || session.signal?.aborted || session.transientContext !== true ||
+        (job.tableOnly && session.contextScope !== 'isolated') ||
         session.channel !== 'plugin' || session.account !== 'games' || session.origin.plugin !== 'games' ||
         session.id !== job.sessionId || session.peer !== job.sessionId || typeof session.personaId !== 'string' ||
         !session.personaId || (job.personaId && job.personaId !== session.personaId)) return null;
@@ -130,8 +134,14 @@ export function createWhale(ctx) {
       },
     });
   }
+  const canIsolate = () => ctx.sessions?.isolatedContext === true &&
+    typeof ctx.tools?.registerTransient === 'function' &&
+    (typeof ctx.sessions.enqueueTransient === 'function' || typeof ctx.sessions.runTransient === 'function');
   return {
+    get tableContextAvailable() { return canIsolate(); },
     async decide({ sessionId, match, mode, signal, readFrame, frameRequired = false }) {
+      const tableOnly = inputContextMode(match?.inputContextMode) === 'table';
+      if (tableOnly && !canIsolate()) throw Error(tableContextUnavailable);
       if (!Object.hasOwn(instructions, mode)) throw Error('不支持的鲸鲸游戏任务');
       if (typeof sessionId !== 'string' || !sessionId) throw Error('缺少鲸鲸的宿主会话');
       if (typeof ctx.tools?.registerTransient !== 'function' ||
@@ -160,6 +170,7 @@ export function createWhale(ctx) {
       if (match.modelView !== undefined && Array.isArray(view.players)) {
         table.seats = view.players.map((player, index) => ({ name: player.name, role: match.roles?.[index] ?? player.role }));
       }
+      if (tableOnly && view.rules !== undefined && table.view.rules === undefined) table.view.rules = view.rules;
       if (table.beforeSeq) {
         const unanswered = events.slice(0, -eventWindow).filter(event =>
           event.seq > (match.seenChat ?? 0) && event.kind === 'chat' &&
@@ -176,13 +187,14 @@ export function createWhale(ctx) {
       }
       const origin = { platform: '游戏平台', action: '桌内任务 ' + randomUUID() };
       const lifetime = new AbortController();
-      const job = { sessionId, personaId:match.personaId, read:false, frameRead:false, readFrame:frameReader,
+      const job = { sessionId, tableOnly, personaId:match.personaId, read:false, frameRead:false, readFrame:frameReader,
         table, view, events, signal:activeSignal ? AbortSignal.any([activeSignal,lifetime.signal]) : lifetime.signal };
       pending.set(origin.action, job);
       try {
         // The host saves a technical assistant final normally until a transient tool is used. Keep all game
         // data behind that tool, including quotations, player names, game title, match ID and game outcome.
         const input = { sessionId, text: wake, origin, signal: activeSignal };
+        if (tableOnly) input.context = { mode: 'isolated', tools: frameReader ? [toolName, frameToolName] : [toolName] };
         if (job.personaId) input.persona = job.personaId;
         const raw = typeof ctx.sessions.enqueueTransient === 'function'
           ? await ctx.sessions.enqueueTransient({ ...input, beforeRun: () => !activeSignal?.aborted })

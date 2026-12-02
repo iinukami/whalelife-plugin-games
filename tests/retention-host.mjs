@@ -58,7 +58,9 @@ test('offline host retains the original conversation, isolates failed and succes
     const plugin = join(root, 'plugins/games');
     await mkdir(plugin, { recursive: true });
     await mkdir(join(root, 'config'));
-    await copyFile(new URL('../src/whale.mjs', import.meta.url), join(plugin, 'whale.mjs'));
+    for (const name of ['archive.mjs','whale.mjs']) {
+      await copyFile(new URL('../src/' + name, import.meta.url), join(plugin, name));
+    }
     await writeFile(join(plugin, 'index.ts'), probe);
     await writeFile(join(plugin, 'plugin.yaml'), 'id: games\nname: Retention probe\nversion: 1.0.0\ndescription: Offline contract fixture\napiVersion: "1"\n');
     await writeFile(join(root, 'config/config.json'), JSON.stringify({

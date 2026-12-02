@@ -4,7 +4,8 @@
  */
 import { randomUUID } from 'node:crypto';
 import { gameCapabilities, GameAccess } from './access.mjs';
-import { contextMode } from './archive.mjs';
+import { contextMode, inputContextMode } from './archive.mjs';
+import { tableContextUnavailable } from './whale.mjs';
 import { matchRoles, newRoster, seatedView, seatingChoice, seatingSpec } from './seating.mjs';
 
 function publicMatch(match, replay = false) {
@@ -95,6 +96,15 @@ export class Tables {
     if (!game || game.signal.aborted) throw Error('这款游戏未启用，启用子插件后可以继续');
     return game;
   }
+  get inputContext() {
+    const tableAvailable = this.whale.tableContextAvailable === true;
+    return tableAvailable ? { tableAvailable } : { tableAvailable, reason: tableContextUnavailable };
+  }
+  requireInputMode(value) {
+    const mode = inputContextMode(value);
+    if (mode === 'table' && !this.inputContext.tableAvailable) throw Error(tableContextUnavailable);
+    return mode;
+  }
   catalog(sessionId) {
     const history = this.archive.history(sessionId);
     const latest = history[0];
@@ -102,6 +112,7 @@ export class Tables {
       games: [...this.games.values()].map(({ id, title, category }) => ({ id, title, category })),
       active: latest ? { id: latest.id, gameId: latest.gameId, finished: latest.finished } : null,
       history,
+      inputContext: this.inputContext,
       settings: this.archive.settings,
     };
   }
@@ -112,7 +123,7 @@ export class Tables {
     let error = this.errors.get(match?.id);
     if (match && !busy && !error && nextTask(match)) error = '对局已暂停，可以从当前进度继续';
     return { games: [...this.games.values()].map(({ adapter, signal, ...info }) => info),
-      active: match && publicMatch(match), history, busy, error, settings: this.archive.settings };
+      active: match && publicMatch(match), history, busy, error, settings: this.archive.settings, inputContext: this.inputContext };
   }
   async replay(sessionId, id) { return publicMatch(await this.archive.read(sessionId, id), true); }
   async start(sessionId, gameId, requestedMode, seating) {
@@ -125,7 +136,11 @@ export class Tables {
       }
       const game = this.game(gameId);
       const choice = seatingChoice(game.seating, seating);
-      if (choice.inviteWhale) await this.access.checkRequired(game);
+      const inputMode = this.archive.settings.inputContextMode;
+      if (choice.inviteWhale) {
+        this.requireInputMode(inputMode);
+        await this.access.checkRequired(game);
+      }
       game.signal.throwIfAborted();
       const state = game.seating ? await game.adapter.newGame(choice) : await game.adapter.newGame();
       const initial = await game.adapter.view(state);
@@ -137,7 +152,7 @@ export class Tables {
       const keepReflection = effectiveMode !== 'off';
       const match = { id: randomUUID(), sessionId, gameId, title: game.title,
         startedAt: new Date().toISOString(), state, view, roles, legacyLocalControl, version: 1, events: [], moves: [],
-        contextMode: effectiveMode, keepReflection, reflectionStatus: keepReflection ? 'pending' : 'off',
+        inputContextMode: inputMode, contextMode: effectiveMode, keepReflection, reflectionStatus: keepReflection ? 'pending' : 'off',
         seenChat: 0, finished: view.finished === true };
       if (match.finished) match.endedAt = match.startedAt;
       note(match, 'system', null, roles.length + ' 位玩家已入座');
@@ -243,6 +258,7 @@ export class Tables {
       const match = await this.archive.read(sessionId, id);
       const mode = nextTask(match);
       if (!mode || (scope === 'postgame' && mode !== 'postgame')) return;
+      if (mode !== 'bot' && mode !== 'remember') this.requireInputMode(match.inputContextMode);
       if (mode === 'full' || mode === 'remember') {
         if (mode === 'full') {
           if (!this.writeFullContext) throw Error('宿主缺少完整游戏上下文写入接口');

@@ -138,13 +138,18 @@ export async function apply(ctx) {
     const command = JSON.parse((await body(req, 24 * 1024)).toString('utf8'));
     switch (command?.op) {
       case 'start': {
+        if (Object.hasOwn(command, 'inputContextMode')) throw Error('带入游戏的上下文由大厅设置，开桌时自动沿用');
         const id = await tables.start(session, command.gameId, requestedMode(command), command.seating);
         tables.kick(session, id);
         return { ok: true, id };
       }
-      case 'settings':
-        await tables.serialize(() => archive.configure(requestedMode(command)));
+      case 'settings': {
+        const mode = requestedMode(command);
+        const changeInput = Object.hasOwn(command, 'inputContextMode');
+        if (mode === undefined && !changeInput) throw Error('请选择要修改的上下文设置');
+        await tables.serialize(() => archive.configure(mode, changeInput ? tables.requireInputMode(command.inputContextMode) : undefined));
         break;
+      }
       case 'permission':
         await tables.serialize(() => access.set(tables.games, command.gameId, command.capability, command.allowed));
         break;

@@ -9,6 +9,7 @@ const dateFormat = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit', minute: '2-digit', hour12: false,
 });
 const contextSetting = byId('context-setting');
+const inputContextSetting = byId('input-context-setting');
 let catalog;
 let inventory;
 let lastSnapshot;
@@ -208,9 +209,16 @@ function renderHistory() {
   byId('no-matches').textContent = query ? '没有找到匹配的对局。' : '当前会话还没有对局记录。';
 }
 
-function showContextMode(settings) {
+function showContextSettings({settings, inputContext}) {
   const mode = settings.contextMode ?? (settings.keepReflection === false ? 'off' : 'summary');
   for (const option of contextSetting.elements) option.checked = option.value === mode;
+  const inputMode = settings.inputContextMode ?? 'full';
+  for (const option of inputContextSetting.elements) option.checked = option.value === inputMode;
+  const available = inputContext?.tableAvailable === true;
+  byId('input-context-table').disabled = !available;
+  const reason = byId('input-context-reason');
+  reason.hidden = available;
+  if (!available) reason.textContent = inputContext?.reason || '当前宿主暂不支持仅使用本桌上下文。';
 }
 
 async function refresh() {
@@ -231,11 +239,12 @@ async function refresh() {
       renderLibrary();
       renderHistory();
       renderPermissions();
-      showContextMode(next.settings);
+      showContextSettings(next);
       lastSnapshot = snapshot;
     }
     byId('load-error').hidden = true;
     contextSetting.disabled = false;
+    inputContextSetting.disabled = false;
   } catch {
     if (request === generation) byId('load-error').hidden = false;
   } finally {
@@ -251,6 +260,7 @@ async function savePreference(command, status, onSaved) {
   saving = true;
   generation++;
   contextSetting.disabled = true;
+  inputContextSetting.disabled = true;
   const actions = byId('game-access').querySelectorAll('button');
   actions.forEach(action => { action.setAttribute('aria-disabled', 'true'); });
   status.textContent = '正在保存…';
@@ -262,12 +272,13 @@ async function savePreference(command, status, onSaved) {
     if (!response.ok || !(await response.json()).ok) throw Error();
     status.textContent = onSaved();
   } catch {
-    showContextMode(catalog.settings);
+    showContextSettings(catalog);
     status.textContent = '未能确认保存结果，请重试。';
   } finally {
     lastSnapshot = null;
     saving = false;
     contextSetting.disabled = false;
+    inputContextSetting.disabled = false;
     actions.forEach(action => { action.removeAttribute('aria-disabled'); });
     void refresh();
   }
@@ -277,6 +288,14 @@ contextSetting.addEventListener('change', event => {
   const contextMode = event.target.value;
   void savePreference({op: 'settings', contextMode}, byId('setting-status'), () => {
     catalog.settings.contextMode = contextMode;
+    return '已保存，从下一局生效。';
+  });
+});
+
+inputContextSetting.addEventListener('change', event => {
+  const inputContextMode = event.target.value;
+  void savePreference({op: 'settings', inputContextMode}, byId('input-setting-status'), () => {
+    catalog.settings.inputContextMode = inputContextMode;
     return '已保存，从下一局生效。';
   });
 });

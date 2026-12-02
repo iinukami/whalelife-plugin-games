@@ -13,8 +13,13 @@ export function contextMode(value) {
   throw Error('请选择有效的游戏上下文保留方式');
 }
 
-function settingsFor(mode) {
-  return { contextMode: mode, keepReflection: mode !== 'off' };
+export function inputContextMode(value = 'full') {
+  if (value === 'full' || value === 'table') return value;
+  throw Error('请选择全量或仅本桌上下文');
+}
+
+function settingsFor(mode, inputMode) {
+  return { contextMode: mode, keepReflection: mode !== 'off', inputContextMode: inputContextMode(inputMode) };
 }
 
 async function atomicWrite(file, value) {
@@ -45,8 +50,9 @@ export class Archive {
     await mkdir(this.directory, { recursive: true });
     try {
       const saved = JSON.parse(await readFile(join(this.path, 'settings.json'), 'utf8'));
-      if (Object.hasOwn(saved, 'contextMode')) this.settings = settingsFor(contextMode(saved.contextMode));
-      else if (Object.hasOwn(saved, 'keepReflection')) this.settings = settingsFor(contextMode(saved.keepReflection === true));
+      const mode = Object.hasOwn(saved, 'contextMode') ? contextMode(saved.contextMode) :
+        Object.hasOwn(saved, 'keepReflection') ? contextMode(saved.keepReflection === true) : 'summary';
+      this.settings = settingsFor(mode, saved.inputContextMode);
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
     try {
       const saved = JSON.parse(await readFile(join(this.path, 'permissions.json'), 'utf8'));
@@ -76,6 +82,7 @@ export class Archive {
     if (!id || this.entries.get(id)?.sessionId !== sessionId) throw Error('当前会话中找不到这盘游戏');
     const match = JSON.parse(await readFile(join(this.directory, id + '.json'), 'utf8'));
     match.contextMode ??= contextMode(match.keepReflection === true);
+    match.inputContextMode = inputContextMode(match.inputContextMode);
     // Up to 0.1.6 every archived event preceded or completed settlement.
     if (match.finished) match.settlementSeq ??= match.events.findLast(event => event.phase !== 'postgame')?.seq ?? 0;
     return match;
@@ -84,8 +91,8 @@ export class Archive {
     await atomicWrite(join(this.directory, match.id + '.json'), match);
     this.index(match);
   }
-  async configure(value) {
-    const settings = settingsFor(contextMode(value));
+  async configure(value = this.settings.contextMode, inputMode = this.settings.inputContextMode) {
+    const settings = settingsFor(contextMode(value), inputMode);
     await atomicWrite(join(this.path, 'settings.json'), settings);
     this.settings = settings;
   }

@@ -12,15 +12,15 @@ function match(label = '本桌私有标记') {
     events: [{ seq: 1, seat: 0, text: label + '聊天' }] };
 }
 
-function fixture(run, { immediate = false } = {}) {
+function fixture(run, { immediate = false, isolatedContext } = {}) {
   const controller = new AbortController();
   let tool;
   const calls = [];
-  const host = { signal: controller.signal, tools: { registerTransient(t) { tool = t; } }, sessions: {} };
+  const host = { signal: controller.signal, tools: { registerTransient(t) { tool = t; } }, sessions: {isolatedContext} };
   host.sessions[immediate ? 'runTransient' : 'enqueueTransient'] = async input => {
     calls.push(input);
     const session = { id: input.sessionId, peer: input.sessionId, personaId: input.persona ?? 'whale', channel: 'plugin',
-      account: 'games', origin: { ...input.origin, plugin: 'games' }, transientContext: true };
+      account: 'games', origin: { ...input.origin, plugin: 'games' }, transientContext: true, contextScope:input.context?.mode };
     return run(input, (changes, args = {}) => tool.run(args, { ...session, ...changes }), session);
   };
   return { whale: createWhale(host), controller, calls, read: session => tool.run({}, session) };
@@ -48,6 +48,28 @@ test('only the transient tool sees the board; final and actions return to the ga
 test('a no-tool model gets no board and cannot submit even a legal-looking action', async () => {
   const f = fixture(input => { assert.doesNotMatch(JSON.stringify(input), /本桌私有标记/); return '{"action":"buy"}'; });
   await assert.rejects(f.whale.decide({ sessionId: 's', match: match(), mode: 'turn' }), /未读取/);
+});
+
+test('only an explicit host capability enables isolated requests, including immediate transient execution', async () => {
+  const table = {...match(), inputContextMode:'table', modelView:{}, personaId:'pinned'};
+  table.view.rules = '公开玩法';
+  for (const marker of [undefined, false, 'true']) {
+    const f = fixture(() => assert.fail('unavailable scope dispatched a model request'), {isolatedContext:marker});
+    assert.equal(f.whale.tableContextAvailable, false);
+    await assert.rejects(f.whale.decide({sessionId:'s',match:table,mode:'chat'}), /仅本桌/);
+  }
+  for (const immediate of [true, false]) {
+    const f = fixture((input, read) => {
+      assert.deepEqual(input.context, {mode:'isolated', tools:['games_table_now']});
+      assert.equal(input.persona, 'pinned');
+      assert.equal(read({contextScope:undefined}).content.available, false);
+      assert.equal(read().content.view.rules, table.view.rules);
+      return '{}';
+    }, {immediate, isolatedContext:true});
+    await f.whale.decide({sessionId:'s',match:table,mode:'chat'});
+  }
+  const full = fixture((input, read) => { assert.ok(!Object.hasOwn(input,'context')); read(); return '{}'; }, {isolatedContext:true});
+  await full.whale.decide({sessionId:'s',match:match(),mode:'chat'});
 });
 
 test('decision payload uses the public summary and recent window; current job can page history and request the full public board', async t => {

@@ -77,6 +77,36 @@ test('new tables inherit the last saved reflection choice and existing tables re
   }
 });
 
+test('input scope and retention are independent and stay pinned to each table across reload', async t => {
+  const f = await fixture(t);
+  assert.equal((await f.read()).inputContextMode, 'full');
+  f.tables.whale.tableContextAvailable = true;
+  await f.tables.serialize(() => f.archive.configure(undefined, f.tables.requireInputMode('table')));
+  await f.tables.serialize(() => f.archive.configure('off'));
+  const id = await f.tables.start('invited', fixtureInfo.id, undefined, {inviteWhale:true});
+  await f.tables.serialize(() => f.archive.configure('full', 'full'));
+  const restored = new Archive(f.archive.path);
+  await restored.open();
+  assert.deepEqual(restored.settings, {contextMode:'full', keepReflection:true, inputContextMode:'full'});
+  const saved = await restored.read('invited', id);
+  assert.equal(saved.inputContextMode, 'table');
+  assert.equal(saved.contextMode, 'off');
+  await f.archive.configure(undefined, 'table');
+  await restored.open();
+  assert.deepEqual(restored.settings, {contextMode:'full', keepReflection:true, inputContextMode:'table'});
+  const old = await f.read();
+  delete old.inputContextMode;
+  await f.archive.save(old);
+  assert.equal((await restored.read('session-a', f.id)).inputContextMode, 'full');
+  f.tables.whale.tableContextAvailable = false;
+  await assert.rejects(f.tables.start('other',fixtureInfo.id,undefined,{inviteWhale:true}), /仅本桌/);
+  assert.equal(f.archive.history('other').length, 0);
+  assert.throws(() => f.tables.requireInputMode('bad'), /全量或仅本桌/);
+  const solo = await f.tables.start('solo', fixtureInfo.id);
+  assert.equal((await restored.read('invited', id)).inputContextMode, 'table');
+  assert.equal((await f.archive.read('solo', solo)).inputContextMode, 'table');
+});
+
 test('incomplete full-context writes can resume after reload or be stopped to open a new table', async t => {
   const attempts = [];
   const f = await fixture(t, async match => { attempts.push(match.id); throw Error('模拟写入中断'); });
