@@ -30,6 +30,8 @@ function finishedMatch() {
 
 test('完整记录可逐步还原每个公开盘面，分片保留原文和完整 Unicode 字符', () => {
   const match = finishedMatch();
+  Object.assign(match.events.at(-1), {automatic:'plan', planFromSeq:3});
+  Object.assign(match.moves.at(-1), {automatic:'plan', planFromSeq:3});
   const parts = fullContextMessages(match);
   assert.ok(parts.length >= 3);
   assert.ok(parts.every(part => part.length <= 16000 && part.isWellFormed() && !part.includes('private-test-')));
@@ -41,6 +43,9 @@ test('完整记录可逐步还原每个公开盘面，分片保留原文和完�
   assert.equal(events[1].text, match.events[1].text);
   assert.equal(events[1].at, match.events[1].at);
   const moves = records.filter(row => row.type === '行动');
+  assert.equal(events.at(-1).automatic, 'plan');
+  assert.equal(events.at(-1).planFromSeq, moves[1].seq);
+  assert.equal(moves.at(-1).planFromSeq, moves[1].seq);
   const board = {};
   for (const [index, move] of moves.entries()) {
     Object.assign(board, move.set);

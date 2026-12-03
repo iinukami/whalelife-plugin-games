@@ -1,4 +1,4 @@
-# 游戏平台接口 0.1.8
+# 游戏平台接口 0.1.9
 
 父插件 ID 为 `games`。子插件放在 `sub/<gameId>/`，在自己的 manifest 里声明 `depends: [games]`，拥有自己的启停生命周期。父插件通过宿主的公开服务接收子插件注册。
 
@@ -49,7 +49,7 @@ await ctx.get('games').registerGame({ id, title }, { newGame, view, act, bot }, 
 
 每桌的输入范围由父插件大厅设置。用 `POST /plugins/games/api` 发送 `{op:'settings', inputContextMode:'full'}` 或 `{op:'settings', inputContextMode:'table'}`。单独更改此项时，原有局后保留设置继续生效。开新桌会复制当前值，子游戏的开桌请求只须提供游戏及席位配置。公开对局、回放及大厅设置里均以 `inputContextMode` 返回。缺少该字段的旧桌和旧设置沿用 `full`。
 
-- `full`（全量，默认）沿用宿主正常为原会话和受邀人格提供的上下文。
+- `full`（全量，默认）沿用宿主为原会话和受邀人格提供的历史、记忆和工具权限。在支持临时资料的宿主上，父插件只在本次游戏任务排除 `games_replay`；本轮没有获准画面时也排除 `games_view_frame`。本人格可用的其他工具照常按宿主权限执行。回到日常会话即可正常复盘。
 - `table`（仅本桌）沿用受邀人格、模型与原会话执行队列。从 AI 行动、桌聊、原桌局后聊天到撰写总结，每次临时执行均使用 `context:{mode:'isolated',tools:['games_table_now']}`。本回合已获准取图时才加上 `games_view_frame`。通过本桌工具读取公开规则、局面、桌聊或较早事件。宿主负责在模型的每次请求和工具执行时隔离普通历史、记忆与其他工具。
 
 大厅接口和游戏状态接口均返回 `inputContext.tableAvailable`。不可用时带有 `reason`。能力要求为 `ctx.sessions.isolatedContext === true`，并具备临时执行、临时工具接口。正式宿主 0.1.8 缺少该能力，选择仅本桌会返回错误。曾选仅本桌的存档在缺少此能力的宿主上仍可回看，使用 AI 的任务会暂停。纯本地开桌照常可用。
@@ -72,7 +72,9 @@ await ctx.get('games').registerGame({ id, title }, { newGame, view, act, bot }, 
 | --- | --- |
 | newGame(seating?) | 创建初始私有规则状态。支持席位配置的游戏接收本局邀请和机器人数，随机性由子插件管理 |
 | view(state) | 当前玩家可见的棋盘、玩家、回合、骰子、排名和可用动作的 id 与 label |
-| modelView(publicView, {seat, mode})（可选） | 接收公开盘面的副本，返回可 JSON 序列化的普通对象，作为鲸鲸首次读桌的精简盘面。`seat` 为鲸鲸的席位索引，`mode` 为 `turn`、`chat`、`postgame` 或 `reflection` |
+| modelView(publicView, {seat, mode, recentActionTexts})（可选） | 接收公开盘面的副本，返回可 JSON 序列化的精简盘面。`mode` 为 `turn`、`chat`、`postgame` 或 `reflection`。`recentActionTexts` 是本次事件窗口里所有行动的原文。子游戏可在显示字段与其中一条完全相同时省去重复文字。旧父插件没有这个字段，适配器应保留原文。 |
+| turnPlanSpec(publicView, {seat})（可选） | 给定鲸鲸行动前的公开局面，返回描述可选后续计划的 JSON 普通对象。当前无法提前判断时返回 `null`。与下一项配套注册。 |
+| resolveTurnPlan(beforePublicView, afterPublicView, {seat, action, plan})（可选） | 根据两份公开局面、已执行的动作 ID 和鲸鲸自定的条件，返回一个当下合法的后续动作 ID，或返回 `null` 让鲸鲸重新判断。 |
 | act(state, actionId) | 新的 state 和已经发生的 events 字符串列表。验证该状态确实允许此动作 |
 | bot(state) | 当前内置玩家选定的合法动作 id |
 
@@ -82,10 +84,21 @@ await ctx.get('games').registerGame({ id, title }, { newGame, view, act, bot }, 
 
 ## 鲸鲸如何读取桌面
 
-鲸鲸的临时任务以 `games_table_now({})` 首读本桌。有 `modelView` 时返回 `viewIsSummary: true` 和席位名单，父插件从原始公开盘面补入 `current, round, rounds, finished, actions`，结算时还会补入 `rankings`。精简盘面应保留选择行动所需的信息，去掉纯展示字段。省略该方法的游戏照常提供原有公开盘面，渲染、复盘和合法动作校验一律使用原始盘面。
+支持 `ctx.sessions.currentPersona()` 的宿主在开桌邀请时提供当前 Web 人格 ID。父插件将它保存到本桌，每次桌内任务显式传入 `persona`，由宿主选择该人格的模型与权限。已绑定存档沿用原席位。缺少绑定的旧存档在首次需要鲸鲸时查询并保存，之后即使本次决定失败、主人切换人格或重新打开桌面，重试仍使用原绑定。没有可信查询接口的旧宿主在有效的工具首读后确认身份。纯人类或内置机器人对局无需查询人格。
+
+当 `ctx.sessions.transientTaskData === true` 且已确认受邀人格时，父插件使用 `task.data` 将本次公开资料随首笔请求发送。模型可直接作答，也可再读桌。超过 64 KiB（JSON 的 UTF-8 字节数）或 20 层的资料保留完整，用 `task:{data:null}` 请求鲸鲸以 `games_table_now({})` 首读。跳过必需的首读时，本桌暂停等待重试。旧宿主也通过该工具取得盘面与宿主确认的人格。
+
+有 `modelView` 时，资料包含 `viewIsSummary: true` 和席位名单。父插件从原始公开盘面补入 `current, round, rounds, finished, actions`，结算时还会补入 `rankings`。两档均优先使用精简盘面的 `rules`，省略时取公开盘面的规则。精简盘面应保留选择行动所需的信息，去掉纯展示字段。省略该方法的游戏照常提供原有公开盘面，渲染、复盘和合法动作校验一律使用原始盘面。
 
 `turn`、`chat`、`postgame` 首读最近 16 条公开事件，窗口之前尚待处理的真人发言另列在 `unansweredChat`。存在更早事件时响应带 `beforeSeq`，将该值原样传给 `games_table_now({beforeSeq})` 即可读取上一页。要看本次任务的完整公开盘面，传 `{fullView: true}`。每次请求只传其中一个参数。`reflection` 首读即获得从开局到结算的完整公开事件。临时工具仅对当前任务绑定的会话与人格开放。
 
 对局 ID 与开局会话绑定。父插件传给鲸鲸的局面只包含公开信息；子插件私有随机种子及其他会话的存档不对模型开放。已选择保留的感想通过幂等的宿主经历接口写回；宿主单条经历上限 500 个 Unicode 码点，较长感想分段保存，本地保留连续原文。
 
 父插件可选绑定官方 `vision` 服务，核对 `audiovisualApiVersion`、使用本局会话的 `offerMedia → understand(speech) → release`。转写只返回给发起人供其确认。缺少此服务时可照常进行文字游戏。
+
+## 游戏重做和新增游戏的决策约定
+
+1. 普通决定的首笔请求应提供实际人格、本轮规则、足以比较所有合法动作的信息和待回应的玩家发言。固定说明排在变化数据之前。保留按需读取早期事件、完整盘面与获准画面的入口。游戏改版时核对影响选择的价格、风险、胜负条件等是否仍可见。
+2. 规则规定的唯一动作可显式标记为 `forced`。存在选择时由鲸鲸决定。能提前判断一次后续选择的游戏可以公布条件计划格式，鲸鲸自主返回 `{action, say?, plan?}`。游戏负责检查鲸鲸给的条件和新局面的风险。遇到新选项、隐藏结果未明、条件未满足或无法解释的计划时，返回 `null`。放弃计划后把完整的当前选项交还给鲸鲸。
+3. 一份计划只覆盖已选动作之后紧接的一个动作。计划从模型回复起有效 30 秒。平台核对同桌、同一回合、同席、棋盘版本、玩家新发言和所需能力。允许额外回合的游戏可在公开盘面给出稳定的 `turnId`，更换时计划失效。两个计划接口只读公开参数。计划说明最多 16 KiB，鲸鲸返回的计划最多 4 KiB，均按 JSON 的 UTF-8 字节数计算。计划超限时，合规的第一步仍可提交。子游戏使用 `act` 提交动作，每步分别执行规则、保存盘面和写回放。命中计划的后一步标为 `automatic:'plan'`，`planFromSeq` 指向第一步的公开行动事件。待执行计划只存在于本次任务内存中。重载后从最后成功保存的盘面重新判断。
+4. 用隔离宿主和模型替身记录实际发出的模型请求数、输入大小及可见选项。分别验收普通选择、计划命中、条件失效、玩家插话、主动补读和必需视觉。对照选择结果和公开回放，并检查普通会话历史里是否出现临时资料。测试结果注明宿主能力、场景和计量单位；真实账单需以实际供应商返回的用量核对。

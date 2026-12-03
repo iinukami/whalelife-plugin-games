@@ -9,6 +9,8 @@ import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Archive } from '../src/archive.mjs';
 import { Tables } from '../src/table.mjs';
+import { checkExpectedTaskData, firstTable } from './fixtures/model-table.mjs';
+import { checkInvitedPersona, invitedMarker, observerMarker } from './fixtures/persona-route.mjs';
 
 const scratch = resolve(fileURLToPath(new URL('../.artifacts/tests/', import.meta.url)));
 const daily = '试验日常标记-冬青茶';
@@ -26,6 +28,8 @@ const probe = `import { createWhale } from './whale.mjs';
 export function apply(ctx) {
   const whale = createWhale(ctx);
   ctx.provide('retention-probe', {
+    taskData: ctx.sessions.transientTaskData === true,
+    invitedPersona: () => whale.invitedPersona(),
     decide: input => whale.decide(input),
     remember: (id, entry) => ctx.memory.recordExperience(id, entry),
     recall: (id, query) => ctx.memory.search(id, query),
@@ -58,6 +62,8 @@ test('offline host retains the original conversation, isolates failed and succes
     const plugin = join(root, 'plugins/games');
     await mkdir(plugin, { recursive: true });
     await mkdir(join(root, 'config'));
+    await writeFile(join(root, 'invited.md'), invitedMarker);
+    await writeFile(join(root, 'observer.md'), observerMarker);
     for (const name of ['archive.mjs','whale.mjs']) {
       await copyFile(new URL('../src/' + name, import.meta.url), join(plugin, name));
     }
@@ -67,16 +73,22 @@ test('offline host retains the original conversation, isolates failed and succes
       log: { level: 'error' }, web: { host: '127.0.0.1', port: 0 },
       providers: [{ id: 'fixture', base_url: 'http://127.0.0.1:1/v1' }],
       models: [{ id: 'chat', provider: 'fixture', model: 'test', type: 'chat', enabled: true, context_window: 64000 }],
-      model_bindings: { chat: 'chat' }, personas: { local: { name: '鲸鲸', file: 'persona.md', permission: 'ask' } },
+      model_bindings: { chat: 'chat' }, personas: {
+        observer: { name: '旁观夹具', file: 'observer.md', permission: 'off' },
+        local: { name: '鲸鲸', file: 'invited.md', permission: 'ask' },
+      },
       channels: { web: { persona: 'local', permission: 'ask' } }, memory: { root: 'memory' },
     }));
     app = await boot(root);
     const api = app.runtime.services.get('retention-probe').value;
+    const prepared = api.taskData;
+    checkExpectedTaskData(prepared);
     const session = await app.sessions.current();
     const other = await app.sessions.create('未参赛会话');
     const archive = new Archive(join(root, 'table-archive'));
     await archive.open();
-    const tables = new Tables(archive, { decide: input => api.decide(input) }, (id, entry) => api.remember(id, entry), stop.signal);
+    const tables = new Tables(archive, { decide: input => api.decide(input), invitedPersona: () => api.invitedPersona() },
+      (id, entry) => api.remember(id, entry), stop.signal);
     tables.registerGame({ id: 'retention', title: '记忆测试局' }, {
       newGame: () => 0,
       act: state => ({ state: state + 1, events: [] }),
@@ -91,13 +103,12 @@ test('offline host retains the original conversation, isolates failed and succes
       if (ordinary) { lastOrdinary = messages; return modelResponse('日常回复。'); }
       assert.ok(messages.includes(daily));
       assert.ok(!messages.includes(otherDaily));
-      const latest = request.messages.at(-1);
-      if (latest.role !== 'tool') {
+      const table = firstTable(request);
+      if (!table) {
         assertPrivate(messages);
         if (failure === 'skip-tool') return modelResponse('{}');
         return modelResponse('', [{ id: 'read-table', name: 'games_table_now', arguments: '{}' }]);
       }
-      const table = JSON.parse(latest.content).result;
       assert.ok(JSON.stringify(table).includes(privateMarkers[0]));
       assert.ok(table.events.some(event => event.text === privateMarkers[1]));
       genuineReads++;
@@ -114,15 +125,17 @@ test('offline host retains the original conversation, isolates failed and succes
 
     async function play(keepReflection) {
       const id = await tables.start(session, 'retention', keepReflection, {inviteWhale:true});
-      if (!keepReflection) failure = 'skip-tool';
+      if (!keepReflection) failure = prepared ? 'bad-json' : 'skip-tool';
       await tables.human(session, { id, op: 'chat', text: privateMarkers[1] });
       await tables.jobs.get(id);
       if (!keepReflection) {
-        assert.match((await tables.status(session)).error, /未读取/);
-        assert.equal(genuineReads, 0);
-        failure = 'bad-json';
-        await tables.human(session, { id, op: 'retry' });
-        await tables.jobs.get(id);
+        if (!prepared) {
+          assert.match((await tables.status(session)).error, /未读取/);
+          assert.equal(genuineReads, 0);
+          failure = 'bad-json';
+          await tables.human(session, { id, op: 'retry' });
+          await tables.jobs.get(id);
+        }
         assert.match((await tables.status(session)).error, /JSON/);
         failure = '';
         await tables.human(session, { id, op: 'retry' });
@@ -130,6 +143,7 @@ test('offline host retains the original conversation, isolates failed and succes
       }
       let view = await tables.replay(session, id);
       assert.equal(view.events.filter(e => e.seat === 1 && e.text === privateMarkers[2]).length, 1);
+      assert.equal((await archive.read(session,id)).personaId,'local','the first valid response pins the real host persona');
       await tables.human(session, { id, op: 'action', version: view.version, action: 'step' });
       await tables.jobs.get(id);
       view = await tables.replay(session, id);
@@ -146,6 +160,11 @@ test('offline host retains the original conversation, isolates failed and succes
     assert.ok(lastOrdinary.includes(daily));
     assertPrivate(lastOrdinary);
     assertPrivate(JSON.stringify(await app.memory.readSession(session)));
+    if (prepared) {
+      const history = await app.memory.readSession(session);
+      assert.ok(!history.some(row => row.role === 'assistant' && row.text === '{"action":"step"}'),
+        'a no-tool technical decision appeared in ordinary chat history');
+    }
     assertPrivate(JSON.stringify(await app.memoryEngine.state(session)));
     assert.ok(!(await api.recall(session, '萤石徽章')).items.some(item => item.text.includes('萤石徽章')));
     ordinary = false;
@@ -165,5 +184,6 @@ test('offline host retains the original conversation, isolates failed and succes
     assert.ok(lastOrdinary.includes(otherDaily));
     assert.ok(!lastOrdinary.includes(daily));
     assert.ok(!lastOrdinary.includes(reflection));
+    await checkInvitedPersona({app, api, archive, tables, signal:stop.signal, prepared, reply:modelResponse, t});
     assertPrivate(lastOrdinary);
   });

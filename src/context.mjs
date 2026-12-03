@@ -15,11 +15,11 @@ function viewChanges(previous, view) {
 function transcript(match) {
   const header = { type: '对局', id: match.id, gameId: match.gameId, title: match.title,
     startedAt: match.startedAt, endedAt: match.endedAt, roles: matchRoles(match) };
-  const rows = match.events.filter(event => event.phase !== 'postgame').map(({ seq, at, round, kind, seat, text, automatic }) =>
-    ({ type: '事件', seq, at, round, kind, seat, text, automatic }));
+  const rows = match.events.filter(event => event.phase !== 'postgame').map(({ seq, at, round, kind, seat, text, automatic, planFromSeq }) =>
+    ({ type: '事件', seq, at, round, kind, seat, text, automatic, planFromSeq }));
   let previous = {};
-  for (const { seq, round, seat, action, actionId, view } of match.moves) {
-    rows.push({ type: '行动', seq, round, seat, action, actionId, ...viewChanges(previous, view) });
+  for (const { seq, round, seat, action, actionId, view, planFromSeq } of match.moves) {
+    rows.push({ type: '行动', seq, round, seat, action, actionId, planFromSeq, ...viewChanges(previous, view) });
     previous = view;
   }
   // Stable sort places each event immediately before the resulting public board.

@@ -302,6 +302,186 @@ test('only an explicitly forced sole action without pending conversation can byp
   }
 });
 
+// Two real decisions on one seat: first inspect an offer, then accept or decline its price.
+async function planningTable(t, options = {}) {
+  const f = await fixture(t);
+  const lease = new AbortController();
+  t.after(() => lease.abort());
+  const spec = {conditions:['maxPrice']}, plan = {maxPrice:5};
+  const players = [{name:'受邀席',role:'whale'},{name:'本机席',role:'human'}];
+  let resolutions = 0;
+  const rules = {
+    newGame: () => ({stage:0,secret:'private'}),
+    view: ({stage}) => ({stage,players, round:stage === 1 && options.newRound ? 2 : 1,
+      current:stage === 1 && options.newSeat ? 1 : 0, turnId:options.extraTurn && stage === 1 ? 'bonus' : 'initial',
+      finished:stage === 2, price:4,
+      actions:(stage === 0 ? ['inspect','leave'] : stage === 1 ? ['buy','pass'] : []).map(id => ({id,label:id}))}),
+    act: ({stage,secret}, action) => {
+      if (stage === 1 && action === 'buy' && options.rejectBuy) throw Error('报价已被规则拒绝');
+      return {state:{stage:stage + 1,secret},events:[action]};
+    },
+    turnPlanSpec: (view, info) => {
+      assert.equal(info.seat,0);
+      assert.equal(view.secret,undefined);
+      if (options.brokenSpec) throw Error('无计划资料');
+      return view.stage === 0 ? spec : null;
+    },
+    resolveTurnPlan: async (before,after,params) => {
+      resolutions++;
+      assert.equal(before.stage,0);
+      assert.equal(after.stage,1);
+      assert.equal(after.secret,undefined);
+      assert.deepEqual(params,{seat:0,action:'inspect',plan});
+      const stored = await f.archive.read('plan-session',id);
+      assert.equal(stored.moves.at(-1).actionId,'inspect','primary action has already been saved');
+      if (options.resolve) return options.resolve();
+      return after.price <= params.plan.maxPrice ? 'buy' : null;
+    },
+    getFrame() {},
+  };
+  if (options.requiredFrame) f.tables.access = {checkRequired:async () => {},turn:async (_g,_m,_s,signal) => ({signal,frameRequired:true})};
+  const capabilities = options.requiredFrame ? [{id:'visual',required:true}] : [];
+  f.tables.registerGame({id:'plan',title:'条件决定测试',capabilities},rules,lease.signal);
+  const id = await f.tables.start('plan-session','plan','off',{inviteWhale:true});
+  const calls = [];
+  f.tables.whale.decide = async input => {
+    calls.push(input);
+    if (input.match.view.stage === 0) {
+      if (options.beforeDecision) await options.beforeDecision();
+      return {action:'inspect',say:'看一下报价',plan};
+    }
+    return {action:'pass'};
+  };
+  const run = async () => {
+    f.tables.kick('plan-session',id);
+    while (f.tables.jobs.has(id)) await f.tables.jobs.get(id);
+    return f.tables.replay('plan-session',id);
+  };
+  return {f, rules, lease, spec, calls, id, run, resolutions:() => resolutions};
+}
+
+test('a model can conditionally choose exactly the next action, with two durable receipts and one decision', async t => {
+  const table = await planningTable(t);
+  const result = await table.run();
+  assert.equal(table.calls.length,1);
+  assert.deepEqual(table.calls[0].turnPlanSpec,table.spec);
+  assert.equal(table.resolutions(),1);
+  assert.equal(result.version,3);
+  const [first,second] = result.moves.slice(1);
+  assert.deepEqual([first.actionId,second.actionId],['inspect','buy']);
+  assert.equal(first.seat,0);
+  assert.equal(second.seat,0);
+  assert.equal(second.planFromSeq,first.seq);
+  assert.equal(second.automatic,'plan');
+  assert.equal(result.events.at(-1).planFromSeq,first.seq);
+  assert.equal(result.events.at(-1).automatic,'plan');
+  assert.equal(result.events.filter(e=>e.kind === 'chat').length,1);
+  assert.ok(result.finished);
+});
+
+test('a missing, inapplicable or rejected plan leaves the next decision with its owner', async t => {
+  for (const options of [{resolve:()=>null}, {resolve:()=>{ throw Error('风险已变'); }},
+    {resolve:()=>'stale-id'}, {rejectBuy:true}, {brokenSpec:true}, {newRound:true}, {newSeat:true}, {extraTurn:true}, {requiredFrame:true}]) {
+    const table = await planningTable(t,options);
+    const result = await table.run();
+    assert.deepEqual(result.moves.slice(1).map(move=>move.actionId),options.newSeat ? ['inspect'] : ['inspect','pass']);
+    assert.equal(result.moves.at(-1).automatic,undefined);
+    assert.equal(table.calls.length,options.newSeat ? 1 : 2);
+    if (options.newSeat || options.newRound || options.extraTurn || options.requiredFrame || options.brokenSpec) assert.equal(table.resolutions(),0);
+    if (options.requiredFrame || options.brokenSpec) assert.equal(table.calls[0].turnPlanSpec,undefined);
+  }
+});
+
+test('human chat received during a decision or its pending resolver invalidates the follow-up', async t => {
+  for (const timing of ['model','resolver']) {
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    const hold = async () => { entered.resolve(); await release.promise; return 'buy'; };
+    const table = await planningTable(t, timing === 'model' ? {beforeDecision:hold} : {resolve:hold});
+    const finished = table.run();
+    try {
+      await Promise.race([entered.promise, finished.then(() => assert.fail('did not reach pending operation'))]);
+      await table.f.tables.human('plan-session',{op:'chat',id:table.id,text:'先等等',requestId:'wait'});
+    } finally { release.resolve(); }
+    const result = await finished;
+    assert.deepEqual(result.moves.slice(1).map(move=>move.actionId),['inspect','pass']);
+    assert.equal(table.calls.length,2);
+    assert.ok(table.calls[1].match.events.some(e=>e.text === '先等等'));
+    assert.equal(table.resolutions(),timing === 'model' ? 0 : 1);
+  }
+});
+
+test('an unresolved follow-up expires without blocking a fresh decision', async t => {
+  const timer = new AbortController();
+  t.mock.method(AbortSignal,'timeout',ms => { assert.equal(ms,30_000); return timer.signal; });
+  const entered = Promise.withResolvers(), staleResult = Promise.withResolvers();
+  const table = await planningTable(t,{resolve:() => { entered.resolve(); return staleResult.promise; }});
+  const finished = table.run();
+  try {
+    await Promise.race([entered.promise, finished.then(() => assert.fail('resolver did not run'))]);
+    timer.abort();
+    const result = await finished;
+    assert.deepEqual(result.moves.slice(1).map(move=>move.actionId),['inspect','pass']);
+    assert.equal(table.calls.length,2);
+  } finally { staleResult.resolve('buy'); }
+});
+
+test('the follow-up commit checks the archived version again after async resolution', async t => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const table = await planningTable(t,{resolve:async () => { entered.resolve(); await release.promise; return 'buy'; }});
+  const finished = table.run();
+  try {
+    await Promise.race([entered.promise, finished.then(() => assert.fail('resolver did not run'))]);
+    await table.f.tables.serialize(async () => {
+      const current = await table.f.archive.read('plan-session',table.id);
+      current.version++;
+      await table.f.archive.save(current);
+    });
+  } finally { release.resolve(); }
+  const result = await finished;
+  assert.deepEqual(result.moves.slice(1).map(move=>move.actionId),['inspect','pass']);
+  assert.equal(table.calls.length,2);
+});
+
+test('a failed second disk write leaves the primary move durable and retries the remaining choice freshly', async t => {
+  const table = await planningTable(t);
+  const archive = table.f.archive, save = archive.save.bind(archive);
+  t.mock.method(archive, 'save', async match => {
+    if (match.moves.at(-1)?.automatic === 'plan') throw Error('第二步写盘中断');
+    await save(match);
+  });
+  const interrupted = await table.run();
+  assert.equal(interrupted.version,2);
+  assert.deepEqual(interrupted.moves.slice(1).map(move=>move.actionId),['inspect']);
+  assert.match((await table.f.tables.status('plan-session')).error,/写盘中断/);
+  await table.f.tables.human('plan-session',{op:'retry',id:table.id});
+  await table.f.tables.jobs.get(table.id);
+  const result = await table.f.tables.replay('plan-session',table.id);
+  assert.deepEqual(result.moves.slice(1).map(move=>move.actionId),['inspect','pass']);
+  assert.equal(table.calls.length,2);
+});
+
+test('reloading after the first commit discards the in-flight plan and preserves the saved action', async t => {
+  const entered = Promise.withResolvers(), staleResult = Promise.withResolvers();
+  const table = await planningTable(t,{resolve:() => { entered.resolve(); return staleResult.promise; }});
+  const pending = table.run();
+  try {
+    await Promise.race([entered.promise, pending.then(() => assert.fail('resolver did not run'))]);
+    table.lease.abort();
+    const interrupted = await pending;
+    assert.deepEqual(interrupted.moves.slice(1).map(move=>move.actionId),['inspect']);
+    assert.ok(!JSON.stringify(await table.f.archive.read('plan-session',table.id)).includes('maxPrice'));
+    const reopened = new Archive(table.f.archive.path);
+    await reopened.open();
+    const restored = new Tables(reopened,table.f.tables.whale,() => assert.fail(),new AbortController().signal);
+    restored.registerGame({id:'plan',title:'重载的游戏'},table.rules,new AbortController().signal);
+    await restored.human('plan-session',{op:'retry',id:table.id});
+    await restored.jobs.get(table.id);
+    const final = await restored.replay('plan-session',table.id);
+    assert.deepEqual(final.moves.slice(1).map(move=>move.actionId),['inspect','pass']);
+    assert.equal(table.resolutions(),1);
+  } finally { staleResult.resolve('buy'); }
+});
+
 test('a new fixed-seat legacy game can leave its companion seat under player control', async t => {
   const f = await fixture(t);
   const controller = new AbortController();

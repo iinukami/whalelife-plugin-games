@@ -333,7 +333,11 @@ function chatRow(match,event) {
     meta.append(token(event.seat,playerName(match,event.seat)),el('strong','',playerName(match,event.seat)),el('time','',dateText(event.at,'clock')));
     if (event.phase === 'postgame') meta.append(el('span','event-tag','局后'));
     row.append(meta,el('div','bubble',event.text));
-  } else row.append(el('span','event-tag','回合 ' + event.round),el('span','',event.text));
+  } else {
+    row.append(el('span','event-tag','回合 ' + event.round));
+    if (event.automatic === 'plan') row.append(el('span','event-tag','按鲸鲸的计划'));
+    row.append(el('span','',event.text));
+  }
   return row;
 }
 

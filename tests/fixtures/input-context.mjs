@@ -4,6 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
+import { firstTable } from './model-table.mjs';
 
 export const contextMarkers = {
   priorConversation:'日常聊天夹具：昨天在码头捡到了贝壳。',
@@ -39,9 +40,9 @@ export async function checkSupportedInputMode({app,catalog,read,post,wait,sessio
     app.llm.chat = async ({messages}) => {
       const wire = JSON.stringify(messages);
       for (const marker of Object.values(contextMarkers)) assert.ok(wire.includes(marker), 'old table lost full input');
-      const last = messages.at(-1);
-      if (last.role !== 'tool') return readTable();
-      assert.equal(JSON.parse(last.content).result.mode,'postgame');
+      const table = firstTable({messages});
+      if (!table) return readTable();
+      assert.equal(table.mode,'postgame');
       return reply(JSON.stringify({say:'旧桌仍然记得日常谈话。'}));
     };
     await post({op:'chat',id:oldId,text:'旧桌输入模式检查',requestId:'legacy-scope-check'});
@@ -57,9 +58,8 @@ export async function checkSupportedInputMode({app,catalog,read,post,wait,sessio
     const seen = new Set();
     app.llm.chat = async request => {
       assertIsolatedRequest(request,['games_table_now']);
-      const last = request.messages.at(-1);
-      if (last.role !== 'tool') return readTable();
-      const table = JSON.parse(last.content).result;
+      const table = firstTable(request);
+      if (!table) return readTable();
       assert.ok(table.events.some(e => e.text === tableChat),'table-local public conversation missing');
       assert.deepEqual(table.view.fixturePerspective,{player:'测试席2',mode:table.mode});
       seen.add(table.mode);

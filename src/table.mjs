@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { gameCapabilities, GameAccess } from './access.mjs';
 import { contextMode, inputContextMode } from './archive.mjs';
-import { tableContextUnavailable } from './whale.mjs';
+import { recentActionTexts, tableContextUnavailable } from './whale.mjs';
 import { matchRoles, newRoster, seatedView, seatingChoice, seatingSpec } from './seating.mjs';
 
 function publicMatch(match, replay = false) {
@@ -28,6 +28,30 @@ function snapshot(match, seat, action, round, actionId) {
 function latestChat(match) {
   const roles = matchRoles(match);
   return match.events.findLast(event => event.kind === 'chat' && roles[event.seat] === 'human')?.seq ?? 0;
+}
+
+const planLifetimeMs = 30_000;
+function planObject(value) {
+  return value !== null && typeof value === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(value));
+}
+
+// An optional adapter hook may decline, fail or outlive its table. None of
+// those outcomes should block a fresh decision on the latest public view.
+async function optionalPlanHook(read, signal) {
+  if (signal.aborted) return;
+  let cancel;
+  const cancelled = new Promise(resolve => { cancel = () => resolve(undefined); });
+  signal.addEventListener('abort', cancel, { once: true });
+  try { return await Promise.race([read(), cancelled]); }
+  catch { return undefined; }
+  finally { signal.removeEventListener('abort', cancel); }
+}
+
+function sameTurnAfter(before, after) {
+  return !after.finished && after.version === before.version + 1 &&
+    after.view.round === before.view.round && after.view.current === before.view.current &&
+    after.view.turnId === before.view.turnId &&
+    latestChat(after) === latestChat(before);
 }
 
 function settlementTask(match) {
@@ -137,8 +161,10 @@ export class Tables {
       const game = this.game(gameId);
       const choice = seatingChoice(game.seating, seating);
       const inputMode = this.archive.settings.inputContextMode;
+      let personaId;
       if (choice.inviteWhale) {
         this.requireInputMode(inputMode);
+        personaId = await this.whale.invitedPersona?.();
         await this.access.checkRequired(game);
       }
       game.signal.throwIfAborted();
@@ -150,7 +176,7 @@ export class Tables {
       game.signal.throwIfAborted();
       const effectiveMode = choice.inviteWhale ? mode : 'off';
       const keepReflection = effectiveMode !== 'off';
-      const match = { id: randomUUID(), sessionId, gameId, title: game.title,
+      const match = { id: randomUUID(), sessionId, gameId, title: game.title, ...(personaId ? {personaId} : {}),
         startedAt: new Date().toISOString(), state, view, roles, legacyLocalControl, version: 1, events: [], moves: [],
         inputContextMode: inputMode, contextMode: effectiveMode, keepReflection, reflectionStatus: keepReflection ? 'pending' : 'off',
         seenChat: 0, finished: view.finished === true };
@@ -162,7 +188,7 @@ export class Tables {
       return match.id;
     });
   }
-  async move(match, action, seat, forced = false) {
+  async move(match, action, seat, automatic, planFromSeq) {
     const game = this.game(match.gameId);
     const roles = matchRoles(match);
     const selected = match.view.actions.find(item => item.id === action);
@@ -181,10 +207,44 @@ export class Tables {
     }
     match.version++;
     snapshot(match, seat, selected.label, round, action);
-    if (forced) {
-      match.events.at(-1).automatic = 'forced';
-      match.moves.at(-1).automatic = 'forced';
+    if (automatic) {
+      const receipt = { automatic, ...(planFromSeq === undefined ? {} : {planFromSeq}) };
+      Object.assign(match.events.at(-1), receipt);
+      Object.assign(match.moves.at(-1), receipt);
     }
+  }
+  // Older archives may have an invited seat without a recorded host identity.
+  // Save the first trusted binding even if its model request fails and is retried later.
+  async bindArchivedPersona(match, signal) {
+    if (match.personaId) return match.personaId;
+    const invited = await this.whale.invitedPersona?.();
+    if (!invited) return;
+    return this.serialize(async () => {
+      signal.throwIfAborted();
+      const current = await this.archive.read(match.sessionId, match.id);
+      if (!current.personaId) {
+        current.personaId = invited;
+        await this.archive.save(current);
+      }
+      return current.personaId;
+    });
+  }
+  async followPlan(game, before, after, answer, signal) {
+    if (signal.aborted || !sameTurnAfter(before, after)) return;
+    const seat = before.view.current;
+    const action = await optionalPlanHook(() => game.adapter.resolveTurnPlan(
+      structuredClone(before.view), structuredClone(after.view), { seat, action: answer.action, plan: answer.plan }
+    ), signal);
+    if (signal.aborted || typeof action !== 'string' || !after.view.actions.some(option => option.id === action)) return;
+    const planFromSeq = after.moves.at(-1).seq;
+    await this.serialize(async () => {
+      const current = await this.archive.read(before.sessionId, before.id);
+      if (signal.aborted || this.games.get(game.id) !== game || !sameTurnAfter(before, current) ||
+          current.events.at(-1)?.seq !== planFromSeq || !current.view.actions.some(option => option.id === action)) return;
+      try { await this.move(current, action, seat, 'plan', planFromSeq); }
+      catch { return; } // A rejected conditional action leaves the first saved move intact.
+      if (!signal.aborted) await this.archive.save(current);
+    });
   }
   async human(sessionId, command) {
     const scope = await this.serialize(async () => {
@@ -289,23 +349,33 @@ export class Tables {
       const forced = mode === 'turn' && match.view.actions.length === 1 &&
         match.view.actions[0].forced === true && latestChat(match) <= match.seenChat &&
         !game.capabilities.some(item => item.required);
-      let answer;
+      let answer, turnPlanSpec;
       if (forced) answer = { action: match.view.actions[0].id };
       else if (mode === 'bot') answer = { action: await game.adapter.bot(match.state) };
       else {
+        const personaId = await this.bindArchivedPersona(match, signal);
         const options = mode === 'turn' ? await this.access.turn(game, match, sessionId, signal) : { signal };
         signal = options.signal;
         const input = publicMatch(mode === 'reflection' ? settledRecord(match) : match);
         if (typeof game?.adapter.modelView === 'function') {
-          input.modelView = await game.adapter.modelView(structuredClone(match.view), { seat: input.roles.indexOf('whale'), mode });
+          input.modelView = await game.adapter.modelView(structuredClone(match.view), {
+            seat: input.roles.indexOf('whale'), mode, recentActionTexts: recentActionTexts(input.events, mode) });
           signal.throwIfAborted();
         }
+        if (mode === 'turn' && Number.isSafeInteger(match.view.round) && !game.capabilities.some(item => item.required) &&
+            typeof game.adapter.turnPlanSpec === 'function' && typeof game.adapter.resolveTurnPlan === 'function') {
+          const hookSignal = AbortSignal.any([signal, AbortSignal.timeout(planLifetimeMs)]);
+          const spec = await optionalPlanHook(() => game.adapter.turnPlanSpec(structuredClone(match.view), {seat:match.view.current}), hookSignal);
+          signal.throwIfAborted();
+          if (planObject(spec)) turnPlanSpec = spec;
+        }
         input.seenChat = mode === 'postgame' ? Math.max(match.seenChat ?? 0, match.settlementSeq) : match.seenChat;
-        answer = await this.whale.decide({ sessionId, mode, ...options,
-          match: { ...input, personaId: match.personaId } });
+        answer = await this.whale.decide({ sessionId, mode, ...options, turnPlanSpec,
+          match: { ...input, personaId } });
       }
       signal.throwIfAborted();
-      await this.serialize(async () => {
+      const planSignal = turnPlanSpec && planObject(answer.plan) ? AbortSignal.any([signal, AbortSignal.timeout(planLifetimeMs)]) : null;
+      const committed = await this.serialize(async () => {
         signal.throwIfAborted();
         const current = await this.archive.read(sessionId, id);
         if (current.finished && mode !== 'reflection' && mode !== 'postgame') return;
@@ -321,10 +391,12 @@ export class Tables {
             current.seenChat = Math.max(current.seenChat, latestChat(match));
             if (answer.say) note(current, 'chat', matchRoles(current).indexOf('whale'), answer.say);
           }
-          if (mode !== 'chat' && mode !== 'postgame') await this.move(current, answer.action, match.view.current, forced);
+          if (mode !== 'chat' && mode !== 'postgame') await this.move(current, answer.action, match.view.current, forced ? 'forced' : undefined);
         }
         await this.archive.save(current);
+        return current;
       });
+      if (committed && planSignal) await this.followPlan(game, match, committed, answer, planSignal);
     }
   }
 }

@@ -115,3 +115,32 @@ test('the transient game-frame tool requires its own current turn, authorized re
   await whale.decide({...args,readFrame:undefined,frameRequired:false});
   assert.equal(reads,1);
 });
+
+test('a protected first table permits its authorized frame immediately and still checks required viewing', async () => {
+  let frameTool, fetchFrame = false;
+  const whale = createWhale({
+    tools:{registerTransient() {}, registerMultimodal(tool) { frameTool = tool; }},
+    sessions:{transientTaskData:true, isolatedContext:true, runTransient:async input => {
+      assert.equal(input.task.data.view.actions[0].id,'next');
+      assert.match(input.text,/games_view_frame/);
+      if (input.context) assert.deepEqual(input.context.tools,['games_table_now','games_view_frame']);
+      else assert.deepEqual(input.task.excludeTools,['games_replay']);
+      if (fetchFrame) {
+        const route = {id:'s',peer:'s',channel:'plugin',account:'games',origin:{...input.origin,plugin:'games'},
+          personaId:input.persona,transientContext:true,contextScope:input.context?.mode ?? 'task'};
+        assert.equal((await frameTool.run({}, {...route,personaId:'other'})).content[0].type,'text');
+        assert.equal((await frameTool.run({},route)).content[0].type,'image');
+      }
+      return '{"action":"next"}';
+    }},
+  });
+  const match = {personaId:'p',view:{current:1,actions:[{id:'next'}]},events:[]};
+  const args = {mode:'turn',sessionId:'s',match,frameRequired:true,readFrame:() => [{type:'image',data:Buffer.from(png.base64,'base64'),mimeType:png.mime}]};
+  for (const scope of ['full','table']) {
+    match.inputContextMode = scope;
+    fetchFrame = false;
+    await assert.rejects(whale.decide(args),/未读取本回合需要的游戏画面/);
+    fetchFrame = true;
+    assert.deepEqual(await whale.decide(args),{action:'next',personaId:'p'});
+  }
+});

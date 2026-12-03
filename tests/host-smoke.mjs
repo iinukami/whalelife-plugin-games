@@ -12,6 +12,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fixtureInfo } from './fixtures/table-adapter.mjs';
 import { checkSharedComposer } from './fixtures/shared-composer.mjs';
 import { assertIsolatedRequest, checkSupportedInputMode, contextMarkers } from './fixtures/input-context.mjs';
+import { checkExpectedTaskData, firstTable } from './fixtures/model-table.mjs';
+import { checkDecisionWire } from './fixtures/decision-wire.mjs';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
 const scratch = resolve(project, '.artifacts', 'tests');
@@ -45,6 +47,10 @@ async function installFixture(parent) {
   await writeFile(join(dir, 'index.ts'), `import {adapter, fixtureInfo} from './adapter.mjs';
 export async function apply(ctx) {
   const games = ctx.get('games');
+  ctx.provide('test-table-host-capabilities', { taskData:ctx.sessions.transientTaskData === true });
+  ctx.tools.registerTransient({name:'fixture_local_weather',description:'Read the synthetic local weather.',danger:'safe',
+    schema:{type:'object',properties:{},additionalProperties:false},
+    run:() => ({content:{forecast:'晴天夹具'},receipt:null})});
   await games.registerGame(fixtureInfo, adapter, ctx.signal);
   const html = await games.getTablePage(fixtureInfo.id);
   ctx.web.page('/plugins/games/test-table/table', (_req, res) => res.end(html),
@@ -73,13 +79,10 @@ function fixtureModel() {
     for (const marker of [priorConversation, priorFact, priorLocalFact, basePersona]) {
       assert.ok(actualPrompt.includes(marker), 'full game input omitted a seeded host context marker');
     }
-    const last = messages.at(-1);
-    if (last.role !== 'tool') {
+    const table = firstTable(request);
+    if (!table) {
       return reply('', [{ id: 'mock-game-' + ++counter, name: 'games_table_now', arguments: '{}' }]);
     }
-    const result = JSON.parse(last.content);
-    assert.equal(result.ok, true, JSON.stringify(result));
-    const table = result.result;
     seen.add(table.mode);
     if (table.game === fixtureInfo.title) {
       assert.deepEqual(table.view.fixturePerspective, {player:'测试席2', mode:table.mode});
@@ -164,7 +167,7 @@ async function checkUnavailableTableMode({app, root, request, api, catalog, read
   assert.equal(calls,0);
 }
 
-async function checkGameAccess({ app, origin, api, request, catalog, post, wait, read, cookie, oldId, session }) {
+async function checkGameAccess({ app, origin, api, request, catalog, post, wait, read, cookie, oldId, session, prepared }) {
   const lifetime = new AbortController();
   const gameId = 'frame-fixture';
   const service = app.runtime.services.get('games').value;
@@ -261,26 +264,39 @@ async function checkGameAccess({ app, origin, api, request, catalog, post, wait,
         actions:state.finished ? [] : [{id:'finish',label:'完成'}]})},lifetime.signal);
       app.llm.chat = async request => {
         assertIsolatedRequest(request,['games_table_now']);
-        if (request.messages.at(-1).role === 'tool') return reply('{"action":"finish"}');
+        if (firstTable(request)) return reply('{"action":"finish"}');
         return reply('',[{id:'optional-table',name:'games_table_now',arguments:'{}'}]);
       };
       await post({...start,gameId:optional.id});
       await wait(s => !s.busy && s.active.gameId === optional.id && s.active.finished);
       assert.deepEqual(actions.splice(0),['act'],'another game’s visual grant did not expose this frame');
     }
+    let frameRequests = 0;
+    let omitRequiredFrame = true;
     app.llm.chat = async request => {
+      frameRequests++;
       if (isolated) assertIsolatedRequest(request, ['games_table_now','games_view_frame']);
       const {messages} = request;
       const hasFrame = messages.some(m => Array.isArray(m.content) && m.content.some(p =>
         p.type === 'image_url' && p.image_url.url === 'data:image/png;base64,' + png));
       if (hasFrame) return reply(JSON.stringify({action:'finish'}));
-      if (messages.at(-1).role === 'tool') assert.equal(JSON.parse(messages.at(-1).content).result.seat,2);
-      const name = messages.at(-1).role === 'tool' ? 'games_view_frame' : 'games_table_now';
+      const table = firstTable(request);
+      if (table) assert.equal(table.seat,2);
+      if (table && omitRequiredFrame) return reply('{"action":"finish"}');
+      const name = table ? 'games_view_frame' : 'games_table_now';
       return reply('',[{id:'test-' + name,name,arguments:'{}'}]);
     };
     await post(start);
+    const paused = await wait(s => !s.busy && s.error);
+    assert.ok(!paused.active.finished);
+    assert.deepEqual(actions, []);
+    assert.equal(frameRequests,prepared ? 1 : 2,'a legal-looking answer without required pixels was rejected');
+    frameRequests = 0;
+    omitRequiredFrame = false;
+    await post({op:'retry',id:paused.active.id});
     await wait(s => !s.busy && s.active?.gameId === gameId && s.active.finished);
     assert.deepEqual(actions,['frame','offer','prepare','release','act']);
+    assert.equal(frameRequests,prepared ? 2 : 3,'required pixels must be requested and read by the model');
     await app.runtime.action('vision','stop');
     assert.equal((await capabilities())[0].available,false);
     assert.equal((await catalog()).access.hearing.available,false);
@@ -385,6 +401,8 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     }
     assert.equal(app.runtime.services.has('vision'), false);
     const model = fixtureModel();
+    const prepared = app.runtime.records.get(child).local.get('test-table-host-capabilities').taskData;
+    checkExpectedTaskData(prepared);
     app.llm.chat = model.chat;
     const session = await app.sessions.current();
     await app.memory.addFact(priorFact);
@@ -649,7 +667,7 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     const fullTexts = [];
     app.llm.chat = async request => {
       const latest = request.messages.at(-1);
-      if (latest.role === 'tool' || String(latest.content).includes('这是游戏平台发起的一次临时任务')) {
+      if (latest.role === 'tool' || firstTable(request) || String(latest.content).includes('这是游戏平台发起的一次临时任务')) {
         return model.chat(request);
       }
       fullTexts.push(request.messages);
@@ -697,6 +715,7 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     const otherContext = JSON.stringify(fullTexts.at(-1));
     assert.ok(!otherContext.includes(startMarker) && !otherContext.includes(endMarker));
     if (isolated) await checkSupportedInputMode({app,catalog,read,post,wait,session,oldId:first,game,reply});
-    await checkGameAccess({app,origin,api,request,catalog,post,wait,session,read,cookie,oldId:first});
+    await checkGameAccess({app,origin,api,request,catalog,post,wait,session,read,cookie,oldId:first,prepared});
+    await checkDecisionWire({app,post,read,wait,isolated,prepared,reply,firstTable,session,t});
     if (!isolated) await checkUnavailableTableMode({app,root,request,api,catalog,read,post,wait});
 });
