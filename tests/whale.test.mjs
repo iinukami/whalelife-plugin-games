@@ -207,7 +207,8 @@ test('decision payload uses the public summary and recent window; current job ca
   Object.assign(table.view, { players: [{ name: '玩家' }, { name: '鲸鲸' }], round: 8,
     animation: '展示层标记'.repeat(5000), actions: [{ id: 'buy', label: '买下书店' }, { id: 'pass', label: '放弃' }] });
   table.events = Array.from({length:72}, (_, i) => ({
-    seq: i + 1, kind: [1,11,65].includes(i) ? 'chat' : 'action', seat:i % 2 ? 0 : 1, text:'事件' + (i + 1),
+    seq:i + 1, at:'2026-01-01T00:00:00.000Z', round:8,
+    kind:[1,11,65].includes(i) ? 'chat' : 'action', seat:i % 2 ? 0 : 1, text:'事件' + (i + 1),
     requestId:'不应进入模型的请求凭据',
   }));
   Object.assign(table.events.at(-2), {automatic:'forced',planFromSeq:2});
@@ -225,13 +226,17 @@ test('decision payload uses the public summary and recent window; current job ca
     assert.deepEqual(initial.seats, [{ name:'玩家',role:'human' }, { name:'鲸鲸',role:'whale' }]);
     assert.deepEqual(initial.unansweredChat.map(e => e.seq), [12]);
     assert.equal(initial.events.length, 16);
-    assert.equal(initial.events.at(-2).automatic,'forced');
-    assert.equal(initial.events.at(-2).planFromSeq,undefined);
-    assert.equal(initial.events.at(-1).automatic,'plan');
-    assert.equal(initial.events.at(-1).planFromSeq,70);
+    assert.ok(initial.events.some(Array.isArray));
+    const unpacked = initial.events.map(row => Array.isArray(row)
+      ? {kind:'action', ...Object.fromEntries(row.map((value, i) => [initial.actionEventFields[i], value]))}
+      : row);
+    assert.equal(unpacked.at(-2).automatic,'forced');
+    assert.equal(unpacked.at(-2).planFromSeq,undefined);
+    assert.equal(unpacked.at(-1).automatic,'plan');
+    assert.equal(unpacked.at(-1).planFromSeq,70);
     assert.doesNotMatch(JSON.stringify(initial), /展示层标记|invented|不应进入模型的请求凭据/);
     let cursor = initial.beforeSeq;
-    const sequence = initial.events.map(e => e.seq);
+    const sequence = unpacked.map(e => e.seq);
     while (cursor) {
       const page = read({}, {beforeSeq:cursor});
       assert.equal(page.receipt, null);

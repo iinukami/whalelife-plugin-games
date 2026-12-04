@@ -64,7 +64,7 @@ test('offline host retains the original conversation, isolates failed and succes
     await mkdir(join(root, 'config'));
     await writeFile(join(root, 'invited.md'), invitedMarker);
     await writeFile(join(root, 'observer.md'), observerMarker);
-    for (const name of ['archive.mjs','whale.mjs']) {
+    for (const name of ['archive.mjs','whale.mjs','action-options.mjs','model-events.mjs']) {
       await copyFile(new URL('../src/' + name, import.meta.url), join(plugin, name));
     }
     await writeFile(join(plugin, 'index.ts'), probe);

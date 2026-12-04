@@ -13,7 +13,7 @@ const version = JSON.parse(await readFile(new URL('package.json', root), 'utf8')
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const paths = ['index.ts', 'plugin.yaml', 'README.md', 'CONTRACT.md', 'LICENSE', 'LICENSE-ADDITIONAL',
   'NOTICE.md', 'THIRD_PARTY_NOTICES.md', 'src/archive.mjs', 'src/table.mjs', 'src/plugin.mjs', 'src/whale.mjs',
-  'src/access.mjs', 'src/frame.mjs', 'src/seating.mjs', 'src/context.mjs',
+  'src/access.mjs', 'src/frame.mjs', 'src/seating.mjs', 'src/context.mjs', 'src/action-options.mjs', 'src/model-events.mjs',
   'web/index.html', 'web/style.css', 'web/app.js', 'web/lobby.html', 'web/lobby.css', 'web/lobby.js'];
 const children = await readdir(new URL('sub/', root), { withFileTypes: true }).catch(error => {
   if (error.code === 'ENOENT') return [];

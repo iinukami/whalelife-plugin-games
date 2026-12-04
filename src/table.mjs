@@ -31,13 +31,14 @@ function latestChat(match) {
 }
 
 const planLifetimeMs = 30_000;
+const optionalInputTimeoutMs = 30_000;
 function planObject(value) {
   return value !== null && typeof value === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(value));
 }
 
 // An optional adapter hook may decline, fail or outlive its table. None of
 // those outcomes should block a fresh decision on the latest public view.
-async function optionalPlanHook(read, signal) {
+async function readOptionalHook(read, signal) {
   if (signal.aborted) return;
   let cancel;
   const cancelled = new Promise(resolve => { cancel = () => resolve(undefined); });
@@ -232,7 +233,7 @@ export class Tables {
   async followPlan(game, before, after, answer, signal) {
     if (signal.aborted || !sameTurnAfter(before, after)) return;
     const seat = before.view.current;
-    const action = await optionalPlanHook(() => game.adapter.resolveTurnPlan(
+    const action = await readOptionalHook(() => game.adapter.resolveTurnPlan(
       structuredClone(before.view), structuredClone(after.view), { seat, action: answer.action, plan: answer.plan }
     ), signal);
     if (signal.aborted || typeof action !== 'string' || !after.view.actions.some(option => option.id === action)) return;
@@ -349,7 +350,7 @@ export class Tables {
       const forced = mode === 'turn' && match.view.actions.length === 1 &&
         match.view.actions[0].forced === true && latestChat(match) <= match.seenChat &&
         !game.capabilities.some(item => item.required);
-      let answer, turnPlanSpec;
+      let answer, turnPlanSpec, modelActions;
       if (forced) answer = { action: match.view.actions[0].id };
       else if (mode === 'bot') answer = { action: await game.adapter.bot(match.state) };
       else {
@@ -362,15 +363,21 @@ export class Tables {
             seat: input.roles.indexOf('whale'), mode, recentActionTexts: recentActionTexts(input.events, mode) });
           signal.throwIfAborted();
         }
+        if (mode === 'turn' && match.view.actions.length > 1 && typeof game.adapter.modelActions === 'function') {
+          const hookSignal = AbortSignal.any([signal, AbortSignal.timeout(optionalInputTimeoutMs)]);
+          modelActions = await readOptionalHook(() => game.adapter.modelActions(
+            structuredClone(match.view), {seat:match.view.current}), hookSignal);
+          signal.throwIfAborted();
+        }
         if (mode === 'turn' && Number.isSafeInteger(match.view.round) && !game.capabilities.some(item => item.required) &&
             typeof game.adapter.turnPlanSpec === 'function' && typeof game.adapter.resolveTurnPlan === 'function') {
-          const hookSignal = AbortSignal.any([signal, AbortSignal.timeout(planLifetimeMs)]);
-          const spec = await optionalPlanHook(() => game.adapter.turnPlanSpec(structuredClone(match.view), {seat:match.view.current}), hookSignal);
+          const hookSignal = AbortSignal.any([signal, AbortSignal.timeout(optionalInputTimeoutMs)]);
+          const spec = await readOptionalHook(() => game.adapter.turnPlanSpec(structuredClone(match.view), {seat:match.view.current}), hookSignal);
           signal.throwIfAborted();
           if (planObject(spec)) turnPlanSpec = spec;
         }
         input.seenChat = mode === 'postgame' ? Math.max(match.seenChat ?? 0, match.settlementSeq) : match.seenChat;
-        answer = await this.whale.decide({ sessionId, mode, ...options, turnPlanSpec,
+        answer = await this.whale.decide({ sessionId, mode, ...options, turnPlanSpec, modelActions,
           match: { ...input, personaId } });
       }
       signal.throwIfAborted();

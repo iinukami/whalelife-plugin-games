@@ -1,4 +1,4 @@
-# 游戏平台接口 0.1.9
+# 游戏平台接口 0.1.10
 
 父插件 ID 为 `games`。子插件放在 `sub/<gameId>/`，在自己的 manifest 里声明 `depends: [games]`，拥有自己的启停生命周期。父插件通过宿主的公开服务接收子插件注册。
 
@@ -73,6 +73,7 @@ await ctx.get('games').registerGame({ id, title }, { newGame, view, act, bot }, 
 | newGame(seating?) | 创建初始私有规则状态。支持席位配置的游戏接收本局邀请和机器人数，随机性由子插件管理 |
 | view(state) | 当前玩家可见的棋盘、玩家、回合、骰子、排名和可用动作的 id 与 label |
 | modelView(publicView, {seat, mode, recentActionTexts})（可选） | 接收公开盘面的副本，返回可 JSON 序列化的精简盘面。`mode` 为 `turn`、`chat`、`postgame` 或 `reflection`。`recentActionTexts` 是本次事件窗口里所有行动的原文。子游戏可在显示字段与其中一条完全相同时省去重复文字。旧父插件没有这个字段，适配器应保留原文。 |
+| modelActions(publicView, {seat})（可选） | 在鲸鲸实际行动时将本席公开的合法变体关联到基础动作和一个可选参数。返回 `{parameter, variants:[{id,base,value,label}]}`，没有可合并的选项时返回 `null`。 |
 | turnPlanSpec(publicView, {seat})（可选） | 给定鲸鲸行动前的公开局面，返回描述可选后续计划的 JSON 普通对象。当前无法提前判断时返回 `null`。与下一项配套注册。 |
 | resolveTurnPlan(beforePublicView, afterPublicView, {seat, action, plan})（可选） | 根据两份公开局面、已执行的动作 ID 和鲸鲸自定的条件，返回一个当下合法的后续动作 ID，或返回 `null` 让鲸鲸重新判断。 |
 | act(state, actionId) | 新的 state 和已经发生的 events 字符串列表。验证该状态确实允许此动作 |
@@ -81,6 +82,26 @@ await ctx.get('games').registerGame({ id, title }, { newGame, view, act, bot }, 
 桌游视图字段为 `board, players, current, round, rounds, finished, dice, actions, rankings`。公开对局的 `roles` 数组按席位列出本局实际操作者。人类动作须携带所见棋盘的 version；父插件复核席位和版本，持久化后才报告成功。程序重启保留骰子、购买选择和已经发生的动作。
 
 子插件可在某个合法动作上设置 `forced: true`，表示规则要求直接执行这一步。只有在鲸鲸的回合、合法动作仅此一个、该动作明确标记、桌上没有待处理的真人发言且游戏未声明任何必需能力时，父插件才跳过本次模型请求，照常调用 `act` 并在行动事件和快照上记录 `automatic: 'forced'`。单选但未标记的确认、可选操作、必需视觉回合等均沿用原有决策流程。
+
+### 给同一步行动附带一个选择
+
+子插件继续在 `view.actions` 提供每个合法 ID 和面向玩家的完整标签。例如，“出航”本身是合法动作时，适配器可以声明以下对应关系。各字段为非空字符串，ID 无命名格式要求。
+
+```js
+{
+  parameter: '携带物资',
+  variants: [
+    {id:'trip-17', base:'sail', value:'water', label:'带水'},
+    {id:'trip-29', base:'sail', value:'rope', label:'带绳'}
+  ]
+}
+```
+
+同一个值在当前局面须具有同一个含义，每对 `(base,value)` 唯一对应一个原始合法 ID。基础动作须能单独执行。游戏按实际盘面逐一声明允许的组合，可以只归组部分动作。父插件只在编码与说明合计更短时使用简写。未声明、元数据无效、有遗漏风险（例如变体带额外公开价格字段）或盘面已有同名 `actionOptions` 字段时，首读沿用原动作列表。
+
+紧凑首读的 `view.actions` 含基础动作及未归组动作。`view.actionOptions.parameter` 是参数含义，`values` 每行是 `[值,含义]`，`allowed` 每行是 `[基础动作ID,该动作可用的值列表]`。组合的原标签若不等于“基础标签，参数含义”，`details` 会以 `[基础动作ID,值,组合原标签]` 逐字保留它。各路线的可达性、价格和风险由子游戏按当前席位能看到的规则结算结果提供。
+
+模型回复 `{"action":"sail","actionOption":"water"}`，父插件按本轮映射取回 `trip-17`，复核原始合法 ID 后按常规流程提交。`say` 和 `plan` 可在同一回复给出。省略参数可单独出航，旧式回复 `{"action":"trip-17"}` 也可直接选择变体。未列出的组合会被拒绝，回放记录实际提交的 ID。模型调用 `games_table_now({fullView:true})` 可取得逐项列出的完整原始公开盘面。
 
 ## 鲸鲸如何读取桌面
 
@@ -91,6 +112,8 @@ await ctx.get('games').registerGame({ id, title }, { newGame, view, act, bot }, 
 有 `modelView` 时，资料包含 `viewIsSummary: true` 和席位名单。父插件从原始公开盘面补入 `current, round, rounds, finished, actions`，结算时还会补入 `rankings`。两档均优先使用精简盘面的 `rules`，省略时取公开盘面的规则。精简盘面应保留选择行动所需的信息，去掉纯展示字段。省略该方法的游戏照常提供原有公开盘面，渲染、复盘和合法动作校验一律使用原始盘面。
 
 `turn`、`chat`、`postgame` 首读最近 16 条公开事件，窗口之前尚待处理的真人发言另列在 `unansweredChat`。存在更早事件时响应带 `beforeSeq`，将该值原样传给 `games_table_now({beforeSeq})` 即可读取上一页。要看本次任务的完整公开盘面，传 `{fullView: true}`。每次请求只传其中一个参数。`reflection` 首读即获得从开局到结算的完整公开事件。临时工具仅对当前任务绑定的会话与人格开放。
+
+近期事件采用简写时，首读包顶层会有 `actionEventFields`。按顺序读取 `events`；数组行的 `kind` 为 `action`，各值按本包表头对应到原字段，省略的尾列表示字段缺失。例如表头为 `["seq","at","round","seat","text","automatic","planFromSeq"]` 时，计划行动的最后两项分别是 `"plan"` 和首次选择的序号。对象行按原字段读取。真人和鲸鲸的发言始终使用对象，保留席位、时间和原文。`unansweredChat`、早期分页、结算感想的完整事件、前台聊天和本地复盘仍使用原格式。
 
 对局 ID 与开局会话绑定。父插件传给鲸鲸的局面只包含公开信息；子插件私有随机种子及其他会话的存档不对模型开放。已选择保留的感想通过幂等的宿主经历接口写回；宿主单条经历上限 500 个 Unicode 码点，较长感想分段保存，本地保留连续原文。
 

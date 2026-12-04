@@ -14,6 +14,7 @@ import { checkSharedComposer } from './fixtures/shared-composer.mjs';
 import { assertIsolatedRequest, checkSupportedInputMode, contextMarkers } from './fixtures/input-context.mjs';
 import { checkExpectedTaskData, firstTable } from './fixtures/model-table.mjs';
 import { checkDecisionWire } from './fixtures/decision-wire.mjs';
+import { checkCompactInput } from './fixtures/compact-input.mjs';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
 const scratch = resolve(project, '.artifacts', 'tests');
@@ -717,5 +718,6 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     if (isolated) await checkSupportedInputMode({app,catalog,read,post,wait,session,oldId:first,game,reply});
     await checkGameAccess({app,origin,api,request,catalog,post,wait,session,read,cookie,oldId:first,prepared});
     await checkDecisionWire({app,post,read,wait,isolated,prepared,reply,firstTable,session,t});
+    await checkCompactInput({app,post,read,wait,isolated,reply});
     if (!isolated) await checkUnavailableTableMode({app,root,request,api,catalog,read,post,wait});
 });

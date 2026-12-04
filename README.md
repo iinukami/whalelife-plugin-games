@@ -1,4 +1,4 @@
-# WhaleLife 游戏平台 0.1.9
+# WhaleLife 游戏平台 0.1.10
 
 打开 WhaleLife 的「游戏平台 设置」进入游戏大厅。大厅列出已启用的游戏，提供历史对局和局后上下文设置。点游戏旁的入口会切到对应的子插件标签，有存档时可继续对局。
 
@@ -47,6 +47,8 @@
 
 鲸鲸在行动和桌聊时先看最近 16 条公开事件，以及更早尚待处理的真人发言。她可以按需往前翻或取完整公开盘面。写局后感想时，她能看到从开局到结算的全部公开事件。
 
+游戏可以把同一步行动能附带的选择放在一起展示。鲸鲸可以一次选定行动和参数，各条路线独有的价格和风险仍会显示。最近几步共用一份字段名；玩家和鲸鲸的桌聊逐条保留原话。
+
 「历史对局」默认显示所有回合，可筛选回合查看每步棋盘、参与者、选择、结果和桌聊。鲸鲸可用 `games_replay` 查询同一会话的对局。这个工具选定一局后默认读取该局当前回合，也可以指定某一回合。存档位于本插件的 `data/matches/<对局编号>.json`。插件程序升级时应保留整个 `data/`。
 
 ## 开发和验证
@@ -58,6 +60,6 @@ npm test
 npm run build
 ```
 
-将 `WHALELIFE_HOST` 指向 WhaleLife 宿主源码目录后，可用 `node --test tests/host-smoke.mjs tests/retention-host.mjs` 运行隔离验收，模型由本地测试替身提供。设置 `WHALELIFE_GAME_PACKAGE=dist/games-0.1.9.wlpkg.gz` 可从构建包经宿主自身的安装器加载。旧游戏可继续使用原适配器。建立新游戏或重做既有游戏时，按接入契约验证模型请求数、所见局面和条件失效后的实际选择。[父子插件接入契约](CONTRACT.md)
+将 `WHALELIFE_HOST` 指向 WhaleLife 宿主源码目录后，可用 `node --test tests/host-smoke.mjs tests/retention-host.mjs` 运行隔离验收，模型由本地测试替身提供。设置 `WHALELIFE_GAME_PACKAGE=dist/games-0.1.10.wlpkg.gz` 可从构建包经宿主自身的安装器加载。旧游戏可继续使用原适配器。建立新游戏或重做既有游戏时，按接入契约验证模型请求数、所见局面和条件失效后的实际选择。[父子插件接入契约](CONTRACT.md)
 
 新宿主联调时将 `WHALELIFE_EXPECT_TASK_DATA` 和 `WHALELIFE_EXPECT_TABLE_CONTEXT` 均设为 `true`，缺少任一能力时验收会报错。正式宿主 0.1.8 的兼容验收将两项设为 `false`。模型请求大小按实际发送的消息和工具定义序列化后的 UTF-8 字节数计。

@@ -5,6 +5,8 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { inputContextMode } from './archive.mjs';
+import { actionOptionInstruction, compactActionOptions } from './action-options.mjs';
+import { actionEventHint, compactRecentEvents } from './model-events.mjs';
 
 export const tableContextUnavailable = '当前宿主缺少保留鲸鲸人格并隔离会话历史和记忆的接口，暂时无法使用仅本桌。';
 
@@ -79,7 +81,7 @@ function replyText(value, limit) {
   return text;
 }
 
-function parseReply(raw, mode, actions, planSpec) {
+function parseReply(raw, mode, actions, planSpec, grouped) {
   if (typeof raw !== 'string' || raw.length > 128 * 1024) throw Error('鲸鲸的回复格式无效');
   const text = raw.trim();
   const fence = /^```(?:json)?\s*\n([\s\S]*?)\n```$/i.exec(text);
@@ -87,7 +89,7 @@ function parseReply(raw, mode, actions, planSpec) {
   try { reply = JSON.parse(fence ? fence[1] : text); }
   catch { throw Error('鲸鲸没有返回有效的游戏 JSON'); }
   if (!reply || typeof reply !== 'object' || Array.isArray(reply)) throw Error('鲸鲸的回复必须是 JSON 对象');
-  const fields = mode === 'turn' ? ['action', 'say', 'plan'] : mode === 'reflection' ? ['reflection'] : ['say'];
+  const fields = mode === 'turn' ? ['action', 'actionOption', 'say', 'plan'] : mode === 'reflection' ? ['reflection'] : ['say'];
   if (Object.keys(reply).some(key => !fields.includes(key))) throw Error('鲸鲸的回复包含不属于本次任务的字段');
   if (mode === 'reflection') {
     const reflection = replyText(reply.reflection, 8000);
@@ -96,8 +98,9 @@ function parseReply(raw, mode, actions, planSpec) {
   }
   const result = {};
   if (mode === 'turn') {
-    if (!actions.has(reply.action)) throw Error('鲸鲸选择了当前不可用的游戏操作');
-    result.action = reply.action;
+    const id = Object.hasOwn(reply, 'actionOption') ? grouped?.resolve(reply.action, reply.actionOption) : reply.action;
+    if (!actions.has(id)) throw Error('鲸鲸选择了当前不可用的游戏操作');
+    result.action = id;
     const plan = planSpec && boundedPlanObject(reply.plan, 4096);
     if (plan) result.plan = plan;
   }
@@ -184,7 +187,7 @@ export function createWhale(ctx) {
   return {
     invitedPersona,
     get tableContextAvailable() { return canIsolate(); },
-    async decide({ sessionId, match, mode, signal, readFrame, frameRequired = false, turnPlanSpec }) {
+    async decide({ sessionId, match, mode, signal, readFrame, frameRequired = false, turnPlanSpec, modelActions }) {
       const tableOnly = inputContextMode(match?.inputContextMode) === 'table';
       if (tableOnly && !canIsolate()) throw Error(tableContextUnavailable);
       if (!Object.hasOwn(instructions, mode)) throw Error('不支持的鲸鲸游戏任务');
@@ -208,6 +211,14 @@ export function createWhale(ctx) {
           ...(automatic === 'plan' ? {planFromSeq} : {}) }));
       const spec = mode === 'turn' ? boundedPlanObject(turnPlanSpec, 16384) : undefined;
       const board = modelBoard(view, match.modelView);
+      const grouped = mode === 'turn' && !Object.hasOwn(board,'actionOptions')
+        ? compactActionOptions(view.actions, modelActions) : null;
+      if (grouped) {
+        board.actions = grouped.actions;
+        board.actionOptions = grouped.actionOptions;
+      }
+      const page = mode === 'reflection' ? {events} : eventPage(events, events.length);
+      const recent = mode === 'reflection' ? page : compactRecentEvents(page.events);
       const table = {
         instruction: instructions[mode] + tableGuidance,
         mode, game: match.title, seat, startedAt: match.startedAt, endedAt: match.endedAt,
@@ -217,8 +228,11 @@ export function createWhale(ctx) {
         ...(match.modelView !== undefined ? { viewIsSummary: true } : {}),
         view: board,
         ...(spec ? {turnPlanSpec: spec} : {}),
-        ...(mode === 'reflection' ? { events } : eventPage(events, events.length)),
+        ...recent,
+        ...(page.beforeSeq ? {beforeSeq:page.beforeSeq} : {}),
       };
+      if (grouped) table.instruction += actionOptionInstruction;
+      if (recent.actionEventFields) table.instruction += actionEventHint;
       if (spec) table.instruction += '如果能预先确定下一步的条件，可按 turnPlanSpec 附上一个 plan 对象。未能确定时只选当前行动，等新局面再决定。';
       if (table.beforeSeq) {
         const unanswered = events.slice(0, -eventWindow).filter(event =>
@@ -267,7 +281,7 @@ export function createWhale(ctx) {
         activeSignal?.throwIfAborted();
         if (!job.read) throw Error('鲸鲸未读取本轮桌面。请确认当前人格允许使用游戏工具，再重试');
         if (frameRequired && !job.frameRead) throw Error('鲸鲸未读取本回合需要的游戏画面');
-        return { ...parseReply(raw, mode, actions, spec), personaId: job.personaId };
+        return { ...parseReply(raw, mode, actions, spec, grouped), personaId: job.personaId };
       } finally {
         lifetime.abort();
         pending.delete(origin.action);
