@@ -173,22 +173,25 @@ export class Tables {
       const game = this.game(gameId);
       const choice = seatingChoice(game.seating, seating);
       const inputMode = this.archive.settings.inputContextMode;
-      let personaId;
+      let personaId, personaName;
       if (choice.inviteWhale) {
         this.requireInputMode(inputMode);
-        personaId = await this.whale.invitedPersona?.();
+        personaId = await this.whale.invitedPersona?.(sessionId);
+        personaName = await this.whale.personaName?.(personaId) ?? '本地 AI';
         await this.access.checkRequired(game);
       }
       game.signal.throwIfAborted();
-      const state = game.seating ? await game.adapter.newGame(choice) : await game.adapter.newGame();
+      const setup = personaName ? { ...choice, personaName } : choice;
+      const state = game.seating ? await game.adapter.newGame(setup) : await game.adapter.newGame();
       const initial = await game.adapter.view(state);
       const roles = newRoster(game, initial, choice);
       const legacyLocalControl = !game.seating && !choice.inviteWhale;
-      const view = seatedView(initial, roles, legacyLocalControl);
+      const view = seatedView(initial, roles, legacyLocalControl, personaName);
       game.signal.throwIfAborted();
       const effectiveMode = choice.inviteWhale ? mode : 'off';
       const keepReflection = effectiveMode !== 'off';
       const match = { id: randomUUID(), sessionId, gameId, title: game.title, ...(personaId ? {personaId} : {}),
+        ...(personaName ? { personaName } : {}),
         startedAt: new Date().toISOString(), state, view, roles, legacyLocalControl, version: 1, events: [], moves: [],
         inputContextMode: inputMode, contextMode: effectiveMode, keepReflection, reflectionStatus: keepReflection ? 'pending' : 'off',
         seenChat: 0, finished: view.finished === true };
@@ -207,7 +210,7 @@ export class Tables {
     if (match.finished || match.view.current !== seat || !selected) throw Error('这一步已失效，请查看最新棋盘');
     const round = match.view.round;
     const result = await game.adapter.act(match.state, action);
-    const updatedView = seatedView(await game.adapter.view(result.state), roles, match.legacyLocalControl);
+    const updatedView = seatedView(await game.adapter.view(result.state), roles, match.legacyLocalControl, match.personaName);
     game.signal.throwIfAborted();
     note(match, 'action', seat, result.events.length ? result.events.join(' ') : selected.label);
     match.state = result.state;
@@ -229,7 +232,7 @@ export class Tables {
   // Save the first trusted binding even if its model request fails and is retried later.
   async bindArchivedPersona(match, signal) {
     if (match.personaId) return match.personaId;
-    const invited = await this.whale.invitedPersona?.();
+    const invited = await this.whale.invitedPersona?.(match.sessionId);
     if (!invited) return;
     return this.serialize(async () => {
       signal.throwIfAborted();
@@ -414,7 +417,7 @@ export class Tables {
             current.view.actions.length !== 1 || current.view.actions[0].id !== answer.action)) return;
         if (answer.personaId && !current.personaId) current.personaId = answer.personaId;
         if (mode === 'reflection') {
-          if (!answer.reflection?.trim()) throw Error('还没有收到鲸鲸的感想');
+          if (!answer.reflection?.trim()) throw Error('还没有收到受邀 AI 的感想');
           current.reflection = answer.reflection.trim();
           current.reflectionStatus = 'writing';
         } else {

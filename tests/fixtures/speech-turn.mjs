@@ -32,7 +32,7 @@ const adapter = {
   },
 };
 
-export async function checkSpeechTurn({app,post,read,wait,session,isolated,prepared,reply}) {
+export async function checkSpeechTurn({app,post,read,wait,session,isolated,prepared,seatName,reply}) {
   const originalModel = app.llm.chat;
   const registration = new AbortController();
   try {
@@ -59,7 +59,7 @@ export async function checkSpeechTurn({app,post,read,wait,session,isolated,prepa
           const lines = last.content.trimEnd().split('\n');
           assert.equal(lines.at(-1),'【临时任务参考资料 · JSON 引用结束】');
           assert.deepEqual(JSON.parse(lines.at(-2)),{
-            游戏:title,本席:players[1].name,轮数:4,结果:result,最近桌聊:chat.slice(-6),
+            游戏:title,本席:seatName,轮数:4,结果:result,最近桌聊:chat.slice(-6),
           });
           speeches++;
           return reply(tryEmpty ? '  ' : saying);
@@ -89,7 +89,7 @@ export async function checkSpeechTurn({app,post,read,wait,session,isolated,prepa
       for (let i=1; i<=4; i++) {
         const line = scope + ' 引航信号 ' + i;
         const echo = scope + ' 收到 ' + i + '\n“在这里。”';
-        chat.push([players[0].name,line],[players[1].name,echo]);
+        chat.push([players[0].name,line],[seatName,echo]);
         await post({op:'chat',id,text:line});
         const snapshot = await wait(s => !s.busy && (s.error || s.active.events.at(-1)?.text === echo));
         assert.ok(!snapshot.error,snapshot.error);

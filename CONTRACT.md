@@ -1,4 +1,4 @@
-# 游戏平台接口 0.1.11
+# 游戏平台接口 0.1.12
 
 父插件 ID 为 `games`。子插件放在 `sub/<gameId>/`，在自己的 manifest 里声明 `depends: [games]`，拥有自己的启停生命周期。父插件通过宿主的公开服务接收子插件注册。
 
@@ -24,6 +24,10 @@ await ctx.get('games').registerGame({ id, title }, { newGame, view, act, bot }, 
 父插件的设置与导航入口是独立的 `/plugins/games/lobby`。大厅通过 `GET /plugins/games/catalog` 读取已启用游戏的名称、分类、当前会话的对局索引和局后上下文设置。点击游戏进入它的宿主标签，点击一条历史记录才读取那一局的详细复盘。
 
 ## 局内邀请与席位
+
+自 0.1.12 起，`GET /plugins/games/catalog` 和 `GET /plugins/games/api`（状态）顶层的 `inviteeName` 是当前 Web 会话可邀请的人格显示名，未知时为 `null`。开桌页用这个名字标注邀请，缺失时显示「本地 AI」。开局 POST 仍只传原来的邀请选择和席位配置，由父插件重新读取宿主的当前人格 ID，并从 `ctx.personas.list()` 按该 ID 取得名字。
+
+开启席位配置的游戏在本局邀请 AI 时会收到 `newGame({inviteWhale:true, personaName, ...})`。把 `personaName` 存为规则状态的 AI 席位名，让游戏生成的行动、排行榜和结算原文都使用本局名字。未邀请时省略该字段。新邀请局在 `match.personaName` 保存当时的显示名，旧宿主查不到时保存「本地 AI」。盘面和回放的 AI 席位沿用该名；自绘界面显示对局内容时读本桌的席位，切回开桌页时读最新的 `inviteeName`。旧局保留归档名，同名席位用席位索引区分。桌聊原文按玩家发送的内容保存。
 
 子插件可以使用共享游戏桌，也可以在自己的页面上收集玩家的决定，发送 `POST /plugins/games/api`。开局请求示例：
 

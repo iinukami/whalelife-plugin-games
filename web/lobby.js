@@ -116,7 +116,8 @@ function renderLibrary() {
       info.className = 'requirement';
       const issue = needed.find(cap => cap.required) || needed[0];
       const reason = issue.available && issue.supported ? '等待授权' : providerHelp(issue).text;
-      info.append((issue.required ? '邀请本地 AI 时需要' : '本地 AI 可选能力') + ' · ' + issue.label + ' · ' + reason, linkTo('查看接入授权', '#settings'));
+      const invite = catalog.inviteeName ? '邀请' + catalog.inviteeName + '时需要' : '邀请本地 AI 时需要';
+      info.append((issue.required ? invite : '本地 AI 可选能力') + ' · ' + issue.label + ' · ' + reason, linkTo('查看接入授权', '#settings'));
       item.firstElementChild.append(info);
     }
     return item;

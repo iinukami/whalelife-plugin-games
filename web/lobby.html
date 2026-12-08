@@ -40,15 +40,15 @@
     <section id="settings-panel" aria-label="平台设置" hidden>
       <fieldset class="context-setting" id="input-context-setting" disabled aria-describedby="input-context-help">
         <legend>带入游戏的上下文</legend>
-        <p id="input-context-help">从下一局生效。邀请鲸鲸时，决定她在游戏中能参考哪些内容。</p>
+        <p id="input-context-help">从下一局生效。邀请 AI 同桌时，选择对局中可参考的内容。</p>
         <label><input type="radio" name="input-context-mode" value="full" checked><span><strong>全量（默认）</strong><small>带入开局时所在会话的聊天和记忆。</small></span></label>
-        <label><input type="radio" name="input-context-mode" value="table" id="input-context-table" disabled><span><strong>仅本桌</strong><small>鲸鲸沿用自己的人格，参考游戏规则、本桌盘面和桌聊。</small><small id="input-context-reason" hidden></small></span></label>
+        <label><input type="radio" name="input-context-mode" value="table" id="input-context-table" disabled><span><strong>仅本桌</strong><small>沿用受邀 AI 的人格，参考游戏规则、本桌盘面和桌聊。</small><small id="input-context-reason" hidden></small></span></label>
       </fieldset>
       <p id="input-setting-status" class="setting-status" role="status"></p>
       <fieldset class="context-setting" id="context-setting" disabled aria-describedby="context-help">
         <legend>局后带回会话的内容</legend>
-        <p id="context-help">从下一局生效。鲸鲸受邀参局时，按以下方式把对局经历带回开局时的会话。</p>
-        <label><input type="radio" name="context-mode" value="summary" checked><span><strong>总结（推荐）</strong><small>由鲸鲸写下自己的局后感想。</small></span></label>
+        <p id="context-help">从下一局生效。选择受邀 AI 怎样把对局经历带回开局时的会话。</p>
+        <label><input type="radio" name="context-mode" value="summary" checked><span><strong>总结（推荐）</strong><small>由受邀 AI 写下自己的局后感想。</small></span></label>
         <label><input type="radio" name="context-mode" value="full"><span><strong>完整游戏上下文</strong><small>带回整局的公开盘面、行动和桌聊。长对局会分段写入，每段都会调用模型。</small></span></label>
         <label><input type="radio" name="context-mode" value="off"><span><strong>仅保存在本地</strong><small>对局只留在历史记录里，供日后复盘。</small></span></label>
       </fieldset>

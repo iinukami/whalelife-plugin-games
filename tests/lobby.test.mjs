@@ -10,10 +10,13 @@ import { createContext, runInContext } from 'node:vm';
 
 class Element extends EventTarget {
   elements = [];
+  children = [];
   value = '';
   contains() { return false; }
-  replaceChildren() {}
-  append() {}
+  replaceChildren(...children) { this.children = children; }
+  append(...children) { this.children.push(...children); }
+  setAttribute(key, value) { this[key] = value; }
+  removeAttribute(key) { delete this[key]; }
   querySelectorAll() { return []; }
 }
 
@@ -79,4 +82,36 @@ test('the lobby preserves table-only selection across capability changes and sav
   delete settings.inputContextMode;
   await runInContext('refresh()', context);
   assert.equal(selected(incoming), 'full', 'old settings default to full');
+});
+
+test('the shared table invites the current persona and credits the saved seat after a persona switch', async () => {
+  const [html, script] = await Promise.all(['index.html','app.js'].map(file =>
+    readFile(new URL('../web/' + file, import.meta.url), 'utf8')));
+  const nodes = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map(([,id]) => [id, new Element()]));
+  const document = Object.assign(new EventTarget(), {hidden:true, documentElement:{dataset:{entry:'game',game:'test'}},
+    getElementById:id => nodes.get(id), createElement:() => new Element(), createTextNode:text => text});
+  const snapshot = {games:[{id:'test', title:'测试桌'}], history:[], inviteeName:'泡泡'};
+  const context = createContext({document, window:new EventTarget(), navigator:{}, location:new URL('http://localhost/'),
+    URL, fetch:async () => Response.json(snapshot), setTimeout(){}, clearTimeout(){}});
+  runInContext(script, context);
+  const textOf = el => typeof el === 'string' ? el : (el.textContent ?? '') + el.children.map(textOf).join('');
+  const refresh = () => runInContext('refresh()', context);
+  await refresh();
+  assert.match(textOf(nodes.get('games')), /邀请泡泡同桌/);
+  snapshot.inviteeName = null;
+  await refresh();
+  assert.match(textOf(nodes.get('games')), /邀请本地 AI 同桌/);
+
+  snapshot.inviteeName = '阿蓝';
+  snapshot.busy = true;
+  snapshot.active = {id:'finished', gameId:'test', title:'测试桌', finished:true, contextMode:'summary',
+    personaName:'泡泡', roles:['human','whale'], view:{players:[{name:'玩家'},{name:'泡泡'}], current:1, actions:[]},
+    events:[{kind:'chat', seat:1, text:'下次再玩。'}, {kind:'action',round:1,seat:1,automatic:'plan',text:'前进'}]};
+  await refresh();
+  assert.match(textOf(nodes.get('chat-stream')), /泡泡.*下次再玩。.*按泡泡的计划/);
+  assert.match(textOf(nodes.get('settlement')), /泡泡正在写总结.*邀请阿蓝同桌/);
+  delete snapshot.active.personaName;
+  snapshot.active.view.players[1].name = '旧桌名字';
+  await refresh();
+  assert.match(textOf(nodes.get('settlement')), /旧桌名字正在写总结.*邀请阿蓝同桌/);
 });

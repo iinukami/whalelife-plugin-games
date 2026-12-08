@@ -50,8 +50,9 @@ function requiredAccess(gameId) {
     item.required && !item.inactive && (!item.available || !item.granted)) ?? [];
 }
 
-function accessHelp(items) {
-  const info = el('p','occupied','邀请本地 AI 需要' + items.map(item => '「' + item.label + '」').join('、') + '。');
+function accessHelp(items, name) {
+  const subject = name ? '邀请' + name + '时需要' : '邀请本地 AI 时需要';
+  const info = el('p','occupied',subject + items.map(item => '「' + item.label + '」').join('、') + '。');
   const link = el('a','','在游戏大厅查看接入授权');
   link.href = '/#plugin:games';
   link.target = '_top';
@@ -71,7 +72,8 @@ function startForm(game, label, buttonClass) {
   invite.checked = draft.inviteWhale;
   invite.disabled = mutation;
   const inviteLabel = el('label');
-  inviteLabel.append(invite,document.createTextNode('邀请本地 AI'));
+  const invitee = data.inviteeName;
+  inviteLabel.append(invite,document.createTextNode(invitee ? '邀请' + invitee + '同桌' : '邀请本地 AI 同桌'));
   controls.append(inviteLabel);
 
   const limits = game.seating?.botCount;
@@ -90,7 +92,7 @@ function startForm(game, label, buttonClass) {
     controls.append(botLabel);
   }
   const missing = requiredAccess(game.id);
-  const help = missing.length ? accessHelp(missing) : null;
+  const help = missing.length ? accessHelp(missing, invitee) : null;
   const start = el('button',buttonClass,label);
   start.type = 'submit';
   function update() {
@@ -307,6 +309,11 @@ function playerName(match, seat) {
   return match.view?.players?.[seat]?.name || '系统';
 }
 
+function tablePersonaName(match) {
+  const seat = match.roles?.indexOf('whale');
+  return match.personaName || match.view.players[seat]?.name;
+}
+
 function contextModeOf(record) {
   return record?.contextMode ?? (record?.keepReflection === false ? 'off' : 'summary');
 }
@@ -335,7 +342,7 @@ function chatRow(match,event) {
     row.append(meta,el('div','bubble',event.text));
   } else {
     row.append(el('span','event-tag','回合 ' + event.round));
-    if (event.automatic === 'plan') row.append(el('span','event-tag','按鲸鲸的计划'));
+    if (event.automatic === 'plan') row.append(el('span','event-tag','按' + playerName(match,event.seat) + '的计划'));
     row.append(el('span','',event.text));
   }
   return row;
@@ -369,7 +376,7 @@ function showRetainedContext(root, match, busy) {
   if (!full && match.reflection) root.append(el('p','reflection',match.reflection));
   if (match.reflectionStatus === 'saved') root.append(el('p','muted','已带回开局时的会话。'));
   else if (match.reflectionStatus === 'stopped') root.append(el('p','muted','已停止写入。此前写入的部分保留在会话中。'));
-  else if (busy) root.append(el('p','muted',full || match.reflection ? '正在写入会话…' : '鲸鲸正在写总结…'));
+  else if (busy) root.append(el('p','muted',full || match.reflection ? '正在写入会话…' : (tablePersonaName(match) || '') + '正在写总结…'));
   else if (match.reflectionStatus === 'writing') root.append(el('p','muted','尚未写完，可在游戏桌重试。'));
   else root.append(el('p','muted',label + '尚未写入会话。'));
 }
@@ -434,7 +441,7 @@ function renderTable(match) {
   }
   if (data.error) {
     const missing = requiredAccess(match.gameId);
-    if (missing.length && (!match.roles || match.roles.includes('whale'))) actions.append(accessHelp(missing));
+    if (missing.length && (!match.roles || match.roles.includes('whale'))) actions.append(accessHelp(missing, tablePersonaName(match)));
     const retry = button('重试','quiet',() => send({op:'retry',id:match.id}));
     retry.disabled = mutation || data.busy;
     actions.append(el('span','error',data.error),retry);

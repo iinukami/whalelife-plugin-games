@@ -17,7 +17,7 @@ function fixture(run, { immediate = false, isolatedContext, transientTaskData, c
   let tool;
   const calls = [];
   const tools = { registerTransient(t) { tool = t; } };
-  const host = {signal:controller.signal, tools, sessions:{isolatedContext,transientTaskData,currentPersona}};
+  const host = {signal:controller.signal, tools, sessions:{isolatedContext,transientTaskData,currentPersona,current:async () => 's'}};
   host.sessions[immediate ? 'runTransient' : 'enqueueTransient'] = async input => {
     calls.push(input);
     const session = { id: input.sessionId, peer: input.sessionId, personaId: input.persona ?? 'whale', channel: 'plugin',

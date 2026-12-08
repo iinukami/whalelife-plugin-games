@@ -20,6 +20,8 @@ import { checkSpeechTurn } from './fixtures/speech-turn.mjs';
 const project = fileURLToPath(new URL('../', import.meta.url));
 const scratch = resolve(project, '.artifacts', 'tests');
 const {priorConversation, priorFact, priorLocalFact, basePersona} = contextMarkers;
+const localName = '海盐泡泡';
+const otherName = '棉花浪花';
 const playerChat = '本局桌聊夹具：记得那家海风书店。';
 const whaleChat = '鲸鲸的桌聊夹具：我去下一条街。';
 const afterChat = '局后问题夹具：刚才为什么那样选？';
@@ -49,7 +51,8 @@ async function installFixture(parent) {
   await writeFile(join(dir, 'index.ts'), `import {adapter, fixtureInfo} from './adapter.mjs';
 export async function apply(ctx) {
   const games = ctx.get('games');
-  ctx.provide('test-table-host-capabilities', { taskData:ctx.sessions.transientTaskData === true });
+  ctx.provide('test-table-host-capabilities', { taskData:ctx.sessions.transientTaskData === true,
+    currentPersona:typeof ctx.sessions.currentPersona === 'function' });
   ctx.tools.registerTransient({name:'fixture_local_weather',description:'Read the synthetic local weather.',danger:'safe',
     schema:{type:'object',properties:{},additionalProperties:false},
     run:() => ({content:{forecast:'晴天夹具'},receipt:null})});
@@ -87,7 +90,7 @@ function fixtureModel() {
     }
     seen.add(table.mode);
     if (table.game === fixtureInfo.title) {
-      assert.deepEqual(table.view.fixturePerspective, {player:'测试席2', mode:table.mode});
+      assert.deepEqual(table.view.fixturePerspective, {player:table.seats[1].name, mode:table.mode});
       assert.equal(Object.hasOwn(table.view, 'board'), false);
       if (table.events.some(e => e.text === playerChat)) fullModesWithTableChat.add(table.mode);
     }
@@ -325,6 +328,7 @@ async function playWithoutWhale({app, gameId, post, read, wait}) {
       const roles = ['human', ...Array(bots).fill('bot')];
       assert.deepEqual(match.roles, roles);
       assert.deepEqual(match.view.players.map(player => player.role), roles);
+      assert.equal(match.personaName,undefined);
       assert.equal(match.keepReflection,false);
       const message = '没有邀请鲸鲸的桌聊';
       await post({op:'chat',id:match.id,text:message});
@@ -391,7 +395,10 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
       log: { level: 'warn' }, web: { host: '127.0.0.1', port: 0 },
       providers: [{ id: 'fixture', base_url: 'http://127.0.0.1:1/v1' }],
       models: [{ id: 'chat', provider: 'fixture', model: 'fixture', type: 'chat', enabled: true, context_window: 96000 }],
-      model_bindings: { chat: 'chat' }, personas: { test: { name: '鲸鲸', file: 'fixture.md', permission: 'full' } },
+      model_bindings: { chat: 'chat' }, personas: {
+        tide: { name:otherName, file:'fixture.md', permission:'full' },
+        test: { name:localName, file:'fixture.md', permission:'full' },
+      },
       channels: { web: { persona: 'test', permission: 'full' } }, memory: { root: 'memory' },
     }));
     app = await boot(root);
@@ -403,8 +410,10 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     }
     assert.equal(app.runtime.services.has('vision'), false);
     const model = fixtureModel();
-    const prepared = app.runtime.records.get(child).local.get('test-table-host-capabilities').taskData;
+    const {taskData:prepared,currentPersona} = app.runtime.records.get(child).local.get('test-table-host-capabilities');
     checkExpectedTaskData(prepared);
+    const inviteeName = currentPersona ? localName : null;
+    const seatName = inviteeName ?? '本地 AI';
     app.llm.chat = model.chat;
     const session = await app.sessions.current();
     await app.memory.addFact(priorFact);
@@ -492,6 +501,7 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
       }
     };
     const initialTable = await read();
+    assert.equal(initialTable.inviteeName,inviteeName);
     assert.equal(initialTable.hearing, false, 'the complete game remains available without an audio plugin');
     const game = initialTable.games.find(g => g.id === fixtureInfo.id);
     assert.deepEqual(game.seating, fixtureInfo.seating);
@@ -504,7 +514,7 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     }
     if (!isolated) assert.ok(initial.inputContext.reason?.trim());
     assert.deepEqual(initialTable.inputContext,initial.inputContext);
-    assert.deepEqual(initial, { games: [listing], active: null, history: [], inputContext: initial.inputContext,
+    assert.deepEqual(initial, { games: [listing], active: null, history: [], inputContext: initial.inputContext, inviteeName,
       settings: { keepReflection: true, contextMode: 'summary', inputContextMode:'full' },
       access: { games: [], hearing: { providerId:'vision', providerName:'视听理解', available:false } } });
     for (const inputContextMode of isolated ? [null,'recent'] : [null,'recent','table']) {
@@ -565,6 +575,8 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
       assert.equal(board.keepReflection, keepReflection);
       if (keepReflection) await post({ op: 'settings', keepReflection: false });
       assert.equal(board.view.players.length, 4);
+      assert.equal(board.personaName,seatName);
+      assert.deepEqual(board.view.players.map(p => p.name),['测试席1',seatName,'测试席3','测试席4']);
       assert.deepEqual(board.view.board, ['公开盘面步骤0']);
       assert.ok(!Object.hasOwn(board, 'state'), 'the UI must never receive the private adapter state');
       if (!keepReflection) {
@@ -605,6 +617,8 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
       const replay = (await read('?id=' + board.id, lobbyPath)).match;
       assert.equal(replay.view.round, 2);
       assert.equal(replay.view.rankings.length, 4);
+      assert.equal(replay.personaName,seatName);
+      assert.ok(replay.moves.every(move => move.view.players[1].name === seatName));
       assert.ok(done.history.some(item => item.id === board.id));
       assert.ok(replay.events.some(e => e.text?.includes(playerChat)));
       assert.ok(replay.events.some(e => e.text?.includes(whaleChat)));
@@ -632,11 +646,19 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     const currentSave = JSON.parse(await readFile(archivePath, 'utf8'));
     const oldFields = ['id','sessionId','gameId','title','startedAt','endedAt','state','view','roles','legacyLocalControl',
       'version','events','moves','contextMode','keepReflection','reflectionStatus','seenChat','finished','personaId'];
-    for (const move of currentSave.moves) delete move.actionId;
+    const archivedName = '早期对局里的席位名';
+    currentSave.view.players[1].name = archivedName;
+    for (const move of currentSave.moves) {
+      delete move.actionId;
+      move.view.players[1].name = archivedName;
+    }
     await writeFile(archivePath, JSON.stringify(Object.fromEntries(oldFields.filter(k => k in currentSave).map(k => [k,currentSave[k]]))));
     await app.runtime.action('games','start');
     model.ordinary(false);
-    assert.equal((await read('?id=' + first)).match.inputContextMode,'full','pre-setting tables inherit full');
+    const oldTable = (await read('?id=' + first)).match;
+    assert.equal(oldTable.inputContextMode,'full','pre-setting tables inherit full');
+    assert.equal(oldTable.view.players[1].name,archivedName);
+    assert.ok(oldTable.moves.every(move => move.view.players[1].name === archivedName));
     const postgameApi = {post, wait, read, request, api, model};
     const delivered = await checkPostgame({...postgameApi, id:first});
     await checkSharedComposer(await (await request(gamePath)).text(),
@@ -716,10 +738,24 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     await app.sessions.chat(other, '接着聊今天的安排吧。', () => {});
     const otherContext = JSON.stringify(fullTexts.at(-1));
     assert.ok(!otherContext.includes(startMarker) && !otherContext.includes(endMarker));
-    if (isolated) await checkSupportedInputMode({app,catalog,read,post,wait,session,oldId:first,game,reply});
+    if (isolated) await checkSupportedInputMode({app,catalog,read,post,wait,session,oldId:first,game,seatName,reply});
     await checkGameAccess({app,origin,api,request,catalog,post,wait,session,read,cookie,oldId:first,prepared});
     await checkDecisionWire({app,post,read,wait,isolated,prepared,reply,firstTable,session,t});
     await checkCompactInput({app,post,read,wait,isolated,reply});
-    await checkSpeechTurn({app,post,read,wait,session,isolated,prepared,reply});
+    await checkSpeechTurn({app,post,read,wait,session,isolated,prepared,seatName,reply});
     if (!isolated) await checkUnavailableTableMode({app,root,request,api,catalog,read,post,wait});
+    if (currentPersona) {
+      app.config.channels.web.persona = 'tide';
+      assert.equal((await read()).inviteeName,otherName);
+      assert.equal((await catalog()).inviteeName,otherName);
+      assert.equal((await read('?id=' + summary)).match.view.players[1].name,localName);
+      await post({op:'start',gameId:game.id,contextMode:'off',seating:{inviteWhale:true,botCount:0}});
+      const otherTable = (await read()).active;
+      assert.equal(otherTable.personaName,otherName);
+      assert.equal(otherTable.view.players[1].name,otherName);
+      app.config.channels.web.persona = 'test';
+      const current = await read();
+      assert.equal(current.inviteeName,localName);
+      assert.equal(current.active.view.players[1].name,otherName);
+    }
 });

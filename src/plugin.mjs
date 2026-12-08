@@ -75,6 +75,10 @@ export async function apply(ctx) {
   await archive.open();
   const template = await readFile(new URL('../web/index.html', import.meta.url), 'utf8');
   const whale = createWhale(ctx);
+  async function currentInviteeName(sessionId) {
+    try { return await whale.personaName(await whale.invitedPersona(sessionId)); }
+    catch { return null; }
+  }
   let vision;
   const access = new GameAccess(archive, () => vision, typeof ctx.tools?.registerMultimodal === 'function');
   const tables = new Tables(archive, whale, async (session, entry) => {
@@ -118,10 +122,10 @@ export async function apply(ctx) {
       res.end(asset);
     }, path === 'lobby' ? { title: '游戏大厅', settings: true, navigation: true } : undefined);
   }
-  ctx.web.page(base + 'catalog', jsonRoute(async () => ({
-    ...tables.catalog(await ctx.sessions.current()),
-    access: await accessStatus(),
-  })));
+  ctx.web.page(base + 'catalog', jsonRoute(async () => {
+    const session = await ctx.sessions.current();
+    return { ...tables.catalog(session), inviteeName: await currentInviteeName(session), access: await accessStatus() };
+  }));
   const gameApi = jsonRoute(async (req, url) => {
     const session = await ctx.sessions.current();
     if (req.method === 'GET') {
@@ -130,7 +134,8 @@ export async function apply(ctx) {
         return { match, renderer: tables.games.get(match.gameId)?.renderer ?? null };
       }
       const capabilities = await accessStatus();
-      return { ...await tables.status(session), hearing: capabilities.hearing.available, access: capabilities };
+      return { ...await tables.status(session), inviteeName: await currentInviteeName(session),
+        hearing: capabilities.hearing.available, access: capabilities };
     }
     if (req.method !== 'POST' || req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
       throw Error('操作需要 JSON POST 请求');

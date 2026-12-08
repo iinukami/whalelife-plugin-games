@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { Archive } from '../src/archive.mjs';
 import { GameAccess } from '../src/access.mjs';
 import { Tables } from '../src/table.mjs';
+import { createWhale } from '../src/whale.mjs';
 import { fullContextMessages } from '../src/context.mjs';
 import { transcribe } from '../src/plugin.mjs';
 import { adapter, fixtureInfo } from './fixtures/table-adapter.mjs';
@@ -42,6 +43,145 @@ async function fixture(t, writeFullContext) {
   const settle = async () => { while (tables.jobs.has(id)) await tables.jobs.get(id); };
   return { archive, tables, replies, id, read, settle, setFail: v => { fail = v; } };
 }
+
+test('persona names come from the exact host ID even when names coincide', async () => {
+  const personas = [{id:'first', name:'白露'}, {id:'First', name:'另一个名字'}, {id:'third', name:'白露'}];
+  const whale = createWhale({
+    sessions:{currentPersona:async () => 'first', current:async () => 'active-session'},
+    personas:{list:async () => personas},
+  });
+  assert.equal(await whale.invitedPersona('active-session'), 'first');
+  await assert.rejects(whale.invitedPersona('stale-session'));
+  assert.equal(await whale.personaName('first'), '白露');
+  assert.equal(await whale.personaName('First'), '另一个名字');
+  assert.equal(await whale.personaName('third'), '白露');
+  for (const missing of ['白露', 'other', undefined]) assert.equal(await whale.personaName(missing), null);
+  assert.equal(await createWhale({}).personaName('first'), null);
+});
+
+test('invited names are pinned across moves and reloads while new tables use the new selection', async t => {
+  const f = await fixture(t);
+  const scope = new AbortController();
+  t.after(() => scope.abort());
+  let activeId = 'first', activeSession = 'spring';
+  const profiles = [{id:'other', name:'秋实'}, {id:'first', name:'林溪🌊'}];
+  const host = createWhale({
+    sessions:{currentPersona:async () => activeId, current:async () => activeSession},
+    personas:{list:async () => profiles},
+  });
+  const whale = {invitedPersona:host.invitedPersona, personaName:host.personaName, decide:f.tables.whale.decide};
+  f.tables.whale = whale;
+  const options = [];
+  const original = '鲸鲸是本店招牌的名字。';
+  const info = {...fixtureInfo, id:'named-table'};
+  const rules = {...adapter,
+    newGame(seating) {
+      options.push({...seating});
+      const state = adapter.newGame(seating);
+      state.players[0].name = '林溪🌊';
+      return state;
+    },
+    act(state, action) {
+      const result = adapter.act(state, action);
+      return {...result, events:[original]};
+    },
+  };
+  f.tables.registerGame(info, rules, scope.signal);
+  const seating = {inviteWhale:true, botCount:0};
+  const id = await f.tables.start('spring', info.id, 'off', seating);
+  assert.deepEqual(options[0], {...seating, personaName:'林溪🌊'});
+  const initial = await f.archive.read('spring', id);
+  assert.equal(initial.personaId, 'first');
+  assert.equal(initial.personaName, '林溪🌊');
+  assert.deepEqual(initial.view.players.map(p => [p.role,p.name]), [['human','林溪🌊'],['whale','林溪🌊']]);
+
+  profiles[1].name = '新鱼名';
+  activeId = 'other';
+  activeSession = 'autumn';
+  const next = await f.tables.start('autumn', info.id, 'off', seating);
+  assert.equal(options[1].personaName, '秋实');
+  assert.equal((await f.tables.replay('autumn', next)).personaName, '秋实');
+  const archive = new Archive(f.archive.path);
+  await archive.open();
+  const reopened = new Tables(archive, whale, () => assert.fail('未开启感想'), scope.signal);
+  reopened.registerGame(info, rules, scope.signal);
+  await reopened.human('spring', {op:'action', id, version:initial.version, action:'advance'});
+  await reopened.jobs.get(id);
+  const replay = await reopened.replay('spring', id);
+  assert.equal(replay.personaName, '林溪🌊');
+  assert.equal(replay.moves.length, 3);
+  assert.equal(replay.view.players[1].name, '林溪🌊');
+  assert.ok(replay.moves.every(move => move.view.players[1].name === '林溪🌊'));
+  assert.deepEqual(replay.events.filter(e => e.kind === 'action').map(e => e.text), [original,original]);
+  assert.equal(f.replies.at(-1).match.personaId, 'first');
+  assert.equal(f.replies.at(-1).match.view.players[1].name, '林溪🌊');
+  await reopened.human('spring', {op:'action', id, version:replay.version, action:'advance'});
+  await reopened.jobs.get(id);
+  const final = await reopened.replay('spring', id);
+  assert.deepEqual(final.view.rankings.map(row => [row.seat,row.name]), [[0,'林溪🌊'],[1,'林溪🌊']]);
+});
+
+test('unavailable persona names use a neutral name only at an invited seat, and clients cannot supply names', async t => {
+  const f = await fixture(t);
+  const options = [];
+  const info = {...fixtureInfo, id:'fallback-table'};
+  const rules = {...adapter, newGame(seating) { options.push({...seating}); return adapter.newGame(seating); }};
+  const scope = new AbortController();
+  t.after(() => scope.abort());
+  f.tables.registerGame(info, rules, scope.signal);
+  let selections = 0;
+  Object.assign(f.tables.whale, {
+    invitedPersona:async () => { selections++; return 'profile-id'; },
+    personaName:async () => null,
+  });
+  await assert.rejects(f.tables.start('spoof', info.id, 'off', {inviteWhale:true, personaName:'自报昵称'}));
+  assert.deepEqual(f.archive.history('spoof'), []);
+  const uninvited = await f.tables.start('solo-bots', info.id, 'off', {inviteWhale:false, botCount:1});
+  assert.equal(selections, 0);
+  assert.deepEqual(options[0], {inviteWhale:false, botCount:1});
+  const solo = await f.tables.replay('solo-bots', uninvited);
+  assert.ok(!Object.hasOwn(solo, 'personaName'));
+  assert.equal(solo.view.players[1].name, '测试席2');
+  const invited = await f.tables.start('legacy-host', info.id, 'off', {inviteWhale:true, botCount:0});
+  assert.equal(options[1].personaName, '本地 AI');
+  const saved = await f.tables.replay('legacy-host', invited);
+  assert.equal(saved.personaName, '本地 AI');
+  assert.equal(saved.view.players[1].name, '本地 AI');
+});
+
+test('a table saved before persona names keeps its recorded names when resumed', async t => {
+  const f = await fixture(t);
+  const old = await f.read();
+  delete old.personaName;
+  old.personaId = 'original-id';
+  old.state.players[1].name = old.view.players[1].name = '旧桌鱼名';
+  for (const move of old.moves) move.view.players[1].name = '旧桌鱼名';
+  await f.archive.save(old);
+  f.tables.whale.invitedPersona = async () => 'new-id';
+  f.tables.whale.personaName = async () => '现在的鱼名';
+  await f.tables.human('session-a', {op:'action', id:f.id, version:old.version, action:'advance'});
+  await f.settle();
+  const replay = await f.tables.replay('session-a', f.id);
+  assert.equal(replay.view.players[1].name, '旧桌鱼名');
+  assert.ok(replay.moves.length > 1);
+  assert.ok(replay.moves.every(move => move.view.players[1].name === '旧桌鱼名'));
+});
+
+test('an old table without a pinned persona waits if the host has switched sessions', async t => {
+  const f = await fixture(t);
+  const old = await f.read();
+  delete old.personaName;
+  delete old.personaId;
+  await f.archive.save(old);
+  f.tables.whale.invitedPersona = createWhale({sessions:{
+    currentPersona:async () => 'other-persona', current:async () => 'other-session',
+  }}).invitedPersona;
+  await f.tables.human('session-a', {op:'action', id:f.id, version:old.version, action:'advance'});
+  await f.settle();
+  assert.match((await f.tables.status('session-a')).error, /会话已切换/);
+  assert.equal((await f.read()).personaId, undefined);
+  assert.equal(f.replies.length, 0);
+});
 
 test('new tables inherit the last saved reflection choice and existing tables retain theirs', async t => {
   const f = await fixture(t);

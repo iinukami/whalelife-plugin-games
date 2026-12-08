@@ -9,7 +9,7 @@ import { actionOptionInstruction, compactActionOptions } from './action-options.
 import { actionEventHint, compactRecentEvents } from './model-events.mjs';
 import { matchRoles } from './seating.mjs';
 
-export const tableContextUnavailable = '当前宿主缺少保留鲸鲸人格并隔离会话历史和记忆的接口，暂时无法使用仅本桌。';
+export const tableContextUnavailable = '当前宿主缺少保留受邀人格并隔离会话历史和记忆的接口，暂时无法使用仅本桌。';
 
 const toolName = 'games_table_now';
 const frameToolName = 'games_view_frame';
@@ -105,31 +105,31 @@ function modelBoard(view, summary) {
 }
 
 function replyText(value, limit) {
-  if (typeof value !== 'string') throw Error('鲸鲸返回的文字格式无效');
+  if (typeof value !== 'string') throw Error('AI 返回的文字格式无效');
   const text = value.trim();
-  if (text.length > limit * 2 || [...text].length > limit) throw Error('鲸鲸返回的文字过长');
+  if (text.length > limit * 2 || [...text].length > limit) throw Error('AI 返回的文字过长');
   return text;
 }
 
 function parseReply(raw, mode, actions, planSpec, grouped) {
-  if (typeof raw !== 'string' || raw.length > 128 * 1024) throw Error('鲸鲸的回复格式无效');
+  if (typeof raw !== 'string' || raw.length > 128 * 1024) throw Error('AI 的回复格式无效');
   const text = raw.trim();
   const fence = /^```(?:json)?\s*\n([\s\S]*?)\n```$/i.exec(text);
   let reply;
   try { reply = JSON.parse(fence ? fence[1] : text); }
-  catch { throw Error('鲸鲸没有返回有效的游戏 JSON'); }
-  if (!reply || typeof reply !== 'object' || Array.isArray(reply)) throw Error('鲸鲸的回复必须是 JSON 对象');
+  catch { throw Error('AI 没有返回有效的游戏 JSON'); }
+  if (!reply || typeof reply !== 'object' || Array.isArray(reply)) throw Error('AI 的回复必须是 JSON 对象');
   const fields = mode === 'turn' ? ['action', 'actionOption', 'say', 'plan'] : mode === 'reflection' ? ['reflection'] : ['say'];
-  if (Object.keys(reply).some(key => !fields.includes(key))) throw Error('鲸鲸的回复包含不属于本次任务的字段');
+  if (Object.keys(reply).some(key => !fields.includes(key))) throw Error('AI 的回复包含不属于本次任务的字段');
   if (mode === 'reflection') {
     const reflection = replyText(reply.reflection, 8000);
-    if (!reflection) throw Error('鲸鲸的本局感想为空');
+    if (!reflection) throw Error('本局感想为空');
     return { reflection };
   }
   const result = {};
   if (mode === 'turn') {
     const id = Object.hasOwn(reply, 'actionOption') ? grouped?.resolve(reply.action, reply.actionOption) : reply.action;
-    if (!actions.has(id)) throw Error('鲸鲸选择了当前不可用的游戏操作');
+    if (!actions.has(id)) throw Error('AI 选择了当前不可用的游戏操作');
     result.action = id;
     const plan = planSpec && boundedPlanObject(reply.plan, 4096);
     if (plan) result.plan = plan;
@@ -210,14 +210,24 @@ export function createWhale(ctx) {
     (typeof ctx.sessions.enqueueTransient === 'function' || typeof ctx.sessions.runTransient === 'function');
   const canSpeak = () => ctx.sessions?.isolatedContext === true && ctx.sessions.transientTaskData === true &&
     typeof ctx.sessions.enqueueTransient === 'function';
-  async function invitedPersona() {
+  async function invitedPersona(sessionId) {
     if (typeof ctx.sessions?.currentPersona !== 'function') return undefined;
     const persona = await ctx.sessions.currentPersona();
     if (typeof persona !== 'string' || !persona.trim()) throw Error('宿主未提供有效的受邀人格');
+    if (sessionId && await ctx.sessions.current() !== sessionId) throw Error('当前会话已切换，请重新打开游戏桌');
     return persona;
+  }
+  async function personaName(id) {
+    if (!id) return null;
+    try {
+      const list = await ctx.personas?.list();
+      const name = list?.find(persona => persona.id === id)?.name;
+      return typeof name === 'string' && name.trim() ? name : null;
+    } catch { return null; }
   }
   return {
     invitedPersona,
+    personaName,
     get tableContextAvailable() { return canIsolate(); },
     get speechAvailable() { return canSpeak(); },
     async speak({sessionId, personaId, data, signal}) {
@@ -229,17 +239,17 @@ export function createWhale(ctx) {
         task:{data}, signal:active, beforeRun:() => !active?.aborted});
       active?.throwIfAborted();
       const say = replyText(raw, 2000);
-      if (!say) throw Error('鲸鲸的桌内发言为空，请重试');
+      if (!say) throw Error('AI 的桌内发言为空，请重试');
       return {say, personaId};
     },
     async decide({ sessionId, match, mode, signal, readFrame, frameRequired = false, turnPlanSpec, modelActions }) {
       const tableOnly = inputContextMode(match?.inputContextMode) === 'table';
       if (tableOnly && !canIsolate()) throw Error(tableContextUnavailable);
-      if (!Object.hasOwn(instructions, mode)) throw Error('不支持的鲸鲸游戏任务');
-      if (typeof sessionId !== 'string' || !sessionId) throw Error('缺少鲸鲸的宿主会话');
+      if (!Object.hasOwn(instructions, mode)) throw Error('不支持的 AI 游戏任务');
+      if (typeof sessionId !== 'string' || !sessionId) throw Error('缺少受邀 AI 的宿主会话');
       if (typeof ctx.tools?.registerTransient !== 'function' ||
         (typeof ctx.sessions?.enqueueTransient !== 'function' && typeof ctx.sessions?.runTransient !== 'function')) {
-        throw Error('宿主缺少临时会话或临时工具能力，鲸鲸的游戏任务已暂停');
+        throw Error('宿主缺少临时会话或临时工具能力，AI 的游戏任务已暂停');
       }
       const activeSignal = signal && ctx.signal ? AbortSignal.any([signal, ctx.signal]) : signal ?? ctx.signal;
       activeSignal?.throwIfAborted();
@@ -250,7 +260,7 @@ export function createWhale(ctx) {
       if (seat < 0) throw Error('本局未邀请本地 AI');
       const view = structuredClone(match.view);
       const actions = new Set((view.actions ?? []).map(option => option.id).filter(id => typeof id === 'string' && id));
-      if (mode === 'turn' && (view.current !== seat || !actions.size)) throw Error('当前没有轮到鲸鲸作出的游戏操作');
+      if (mode === 'turn' && (view.current !== seat || !actions.size)) throw Error('当前没有轮到 AI 作出的游戏操作');
       const events = match.events.map(({ seq, at, round, kind, seat, text, phase, automatic, planFromSeq }) =>
         ({ seq, at, round, kind, seat, text, ...(phase ? { phase } : {}), ...(automatic ? { automatic } : {}),
           ...(automatic === 'plan' ? {planFromSeq} : {}) }));
@@ -289,7 +299,7 @@ export function createWhale(ctx) {
         table.instruction += '标记 automatic=forced 的行动由游戏规则自动执行。';
       }
       if (events.some(event => event.automatic === 'plan')) {
-        table.instruction += '标记 automatic=plan 的行动来自鲸鲸在 planFromSeq 那一步给出的条件计划。';
+        table.instruction += '标记 automatic=plan 的行动来自你在 planFromSeq 那一步给出的条件计划。';
       }
       if (frameReader) {
         table.instruction += frameRequired
@@ -302,7 +312,7 @@ export function createWhale(ctx) {
       const taskTools = frameReader ? [toolName, frameToolName] : [toolName];
       // Old saves may predate invitation-time pinning. Capture the current host choice before
       // enqueueing; hosts without that API can still identify the persona through a scoped read.
-      const personaId = match.personaId || (typeof ctx.sessions.currentPersona === 'function' ? await invitedPersona() : undefined);
+      const personaId = match.personaId || (typeof ctx.sessions.currentPersona === 'function' ? await invitedPersona(sessionId) : undefined);
       activeSignal?.throwIfAborted();
       const {instruction, ...material} = table;
       const data = protectedTask && personaId ? boundedTaskData(material) : null;
@@ -325,8 +335,8 @@ export function createWhale(ctx) {
           ? await ctx.sessions.enqueueTransient({ ...input, beforeRun: () => !activeSignal?.aborted })
           : await ctx.sessions.runTransient(input);
         activeSignal?.throwIfAborted();
-        if (!job.read) throw Error('鲸鲸未读取本轮桌面。请确认当前人格允许使用游戏工具，再重试');
-        if (frameRequired && !job.frameRead) throw Error('鲸鲸未读取本回合需要的游戏画面');
+        if (!job.read) throw Error('AI 未读取本轮桌面。请确认当前人格允许使用游戏工具，再重试');
+        if (frameRequired && !job.frameRead) throw Error('AI 未读取本回合需要的游戏画面');
         return { ...parseReply(raw, mode, actions, spec, grouped), personaId: job.personaId };
       } finally {
         lifetime.abort();

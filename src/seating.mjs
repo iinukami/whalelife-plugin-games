@@ -63,7 +63,7 @@ export function newRoster(game, view, choice) {
   return roles;
 }
 
-export function seatedView(view, roles, legacyControl) {
+export function seatedView(view, roles, legacyControl, personaName) {
   const returned = viewRoles(view);
   if (roles.length !== returned.length || (!view.finished && (!Number.isInteger(view.current) || !roles[view.current]))) {
     throw Error('游戏的行动席或玩家名单无效');
@@ -74,7 +74,14 @@ export function seatedView(view, roles, legacyControl) {
       if (legacyControl && returned[i] === 'whale' && role === 'human') return { ...player, role, name: '玩家 ' + (i + 1) };
       throw Error('游戏不能在对局中更换席位角色');
     }
+    if (role === 'whale' && personaName && player.name !== personaName) return { ...player, role, name: personaName };
     return player.role === role ? player : { ...player, role };
   });
-  return { ...view, players };
+  const seated = { ...view, players };
+  if (personaName && Array.isArray(view.rankings)) {
+    const ai = roles.indexOf('whale');
+    seated.rankings = view.rankings.map(row => row?.seat === ai && typeof row.name === 'string' &&
+      row.name === view.players[ai]?.name ? { ...row, name: personaName } : row);
+  }
+  return seated;
 }

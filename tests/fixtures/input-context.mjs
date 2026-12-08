@@ -26,7 +26,7 @@ export function assertIsolatedRequest(request, allowedTools) {
   assert.deepEqual(actualTools, [...allowedTools].sort(), 'advertised tools are limited to this table task');
 }
 
-export async function checkSupportedInputMode({app,catalog,read,post,wait,session,oldId,game,reply}) {
+export async function checkSupportedInputMode({app,catalog,read,post,wait,session,oldId,game,seatName,reply}) {
   await post({op:'settings',contextMode:'summary'});
   await post({op:'settings',inputContextMode:'table'});
   await app.runtime.action('games','reload');
@@ -61,7 +61,7 @@ export async function checkSupportedInputMode({app,catalog,read,post,wait,sessio
       const table = firstTable(request);
       if (!table) return readTable();
       assert.ok(table.events.some(e => e.text === tableChat),'table-local public conversation missing');
-      assert.deepEqual(table.view.fixturePerspective,{player:'测试席2',mode:table.mode});
+      assert.deepEqual(table.view.fixturePerspective,{player:seatName,mode:table.mode});
       seen.add(table.mode);
       if (table.mode === 'turn') return reply(JSON.stringify({action:table.view.actions[0].id}));
       if (table.mode === 'reflection') {
