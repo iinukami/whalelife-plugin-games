@@ -37,10 +37,11 @@ test('the lobby preserves table-only selection across capability changes and sav
   }
   const settings = {keepReflection: false, contextMode: 'off', inputContextMode: 'table'};
   const inputContext = {tableAvailable: false, reason: '当前宿主无法隔离普通聊天。'};
+  let contextReceipts = false;
   const commands = [];
   let refuse = false;
   const fetch = async (_url, options) => {
-    if (options?.method !== 'POST') return Response.json({games: [], history: [], settings, inputContext});
+    if (options?.method !== 'POST') return Response.json({games: [], history: [], settings, inputContext, contextReceipts});
     const command = JSON.parse(options.body);
     commands.push(command);
     if (refuse) return Response.json({ok: false}, {status: 400});
@@ -59,6 +60,7 @@ test('the lobby preserves table-only selection across capability changes and sav
   const table = nodes.get('input-context-table');
   assert.equal(selected(incoming), 'table');
   assert.equal(selected(outgoing), 'off');
+  assert.equal(nodes.get('context-receipt-help').hidden, false);
   assert.equal(table.disabled, true);
   assert.equal(incoming.disabled, false);
   assert.equal(nodes.get('input-context-reason').textContent, inputContext.reason);
@@ -72,9 +74,11 @@ test('the lobby preserves table-only selection across capability changes and sav
   assert.deepEqual(commands.at(-1), {op: 'settings', inputContextMode: 'full'});
   assert.equal(selected(outgoing), 'off');
   inputContext.tableAvailable = true;
+  contextReceipts = true;
   await runInContext('refresh()', context);
   assert.equal(table.disabled, false);
   assert.equal(nodes.get('input-context-reason').hidden, true);
+  assert.equal(nodes.get('context-receipt-help').hidden, true);
   refuse = true;
   await change(incoming, 'table');
   assert.equal(selected(incoming), 'full');
@@ -83,9 +87,12 @@ test('the lobby preserves table-only selection across capability changes and sav
   await change(outgoing, 'summary');
   assert.deepEqual(commands.at(-1), {op: 'settings', contextMode: 'summary'});
   assert.equal(selected(incoming), 'table');
+  contextReceipts = false;
   delete settings.inputContextMode;
   await runInContext('refresh()', context);
   assert.equal(selected(incoming), 'full', 'old settings default to full');
+  assert.equal(selected(outgoing), 'summary', 'host capability does not change the retention choice');
+  assert.equal(nodes.get('context-receipt-help').hidden, false);
 });
 
 test('the shared table invites the current persona and credits the saved seat after a persona switch', async () => {
@@ -120,7 +127,7 @@ test('the shared table invites the current persona and credits the saved seat af
   assert.match(textOf(nodes.get('settlement')), /旧桌名字正在写总结.*邀请阿蓝同桌/);
 });
 
-test('a linked historical table returns its own existing summary and can retry after an error', async () => {
+test('a linked replay returns the selected local material when the host supports silent receipts', async () => {
   const [html, script] = await Promise.all(['index.html','app.js'].map(file =>
     readFile(new URL('../web/' + file, import.meta.url), 'utf8')));
   const nodes = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map(([,id]) => [id, new Element()]));
@@ -130,10 +137,11 @@ test('a linked historical table returns its own existing summary and can retry a
     reflectionStatus:'saved',reflection:'留下的旧感想',roles:['human','whale'],events:[],moves:[],view:{players:[]}};
   const requests = [];
   let fail = true;
+  let contextReceipts = false;
   const fetch = async (url, options) => {
     if (options.method !== 'POST') {
       assert.equal(url.searchParams.get('id'),table.id);
-      return Response.json({match:table,renderer:null});
+      return Response.json({match:table,renderer:null,contextReceipts});
     }
     requests.push(JSON.parse(options.body));
     if (fail) return Response.json({error:'写入失败，请重试'}, {status:400});
@@ -142,10 +150,16 @@ test('a linked historical table returns its own existing summary and can retry a
   const context = createContext({document,window:new EventTarget(),navigator:{},location:new URL('http://localhost/?replay=old-game'),
     URL,Option:class {},fetch,setTimeout(){},clearTimeout(){}});
   runInContext(script,context);
-  const replay = nodes.get('replay'), restore = () => replay.children.find(item => item.textContent === '把感想带回开局会话');
+  const replay = nodes.get('replay');
+  const restore = () => replay.children.find(item => item.type === 'button');
+  const hasText = text => replay.children.some(item => item.textContent?.includes(text));
   await setImmediate();
   assert.equal(requests.length,0);
-  assert.ok(restore());
+  assert.equal(restore(),undefined);
+  assert.ok(hasText('更新 WhaleLife 后'));
+  contextReceipts = true;
+  await runInContext('showLinkedReplay()',context);
+  assert.equal(restore().textContent,'带回这局感想');
   restore().dispatchEvent(new Event('click'));
   await setImmediate();
   assert.match(nodes.get('notice').textContent,/写入失败/);
@@ -153,7 +167,21 @@ test('a linked historical table returns its own existing summary and can retry a
   fail = false;
   restore().dispatchEvent(new Event('click'));
   await setImmediate();
-  assert.deepEqual(requests,[{op:'returnSummary',id:table.id},{op:'returnSummary',id:table.id}]);
+  assert.deepEqual(requests,[{op:'returnContext',id:table.id},{op:'returnContext',id:table.id}]);
   assert.equal(restore(),undefined);
-  assert.ok(replay.children.some(item => item.textContent === '已带回开局时的会话。'));
+  assert.ok(hasText('已带回开局时的主干会话'));
+
+  table.contextMode = 'full';
+  delete table.reflection;
+  await runInContext('showLinkedReplay()',context);
+  assert.equal(restore(),undefined,'completed full history is already in the host session');
+  table.contextReturnPending = true;
+  await runInContext('showLinkedReplay()',context);
+  assert.equal(restore().textContent,'带回完整对局');
+  assert.equal(requests.length,2,'opening a record never initiates a write');
+  restore().dispatchEvent(new Event('click'));
+  await setImmediate();
+  assert.deepEqual(requests.at(-1),{op:'returnContext',id:table.id});
+  assert.equal(restore(),undefined);
+  assert.ok(hasText('已带回开局时的主干会话'));
 });

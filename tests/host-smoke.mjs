@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
@@ -12,10 +12,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fixtureInfo } from './fixtures/table-adapter.mjs';
 import { checkSharedComposer } from './fixtures/shared-composer.mjs';
 import { assertIsolatedRequest, checkSupportedInputMode, contextMarkers } from './fixtures/input-context.mjs';
-import { checkExpectedTaskData, firstTable, isSummaryWrite } from './fixtures/model-table.mjs';
+import { checkExpectedContextReceipts, checkExpectedTaskData, firstTable, receiptParts } from './fixtures/model-table.mjs';
 import { checkDecisionWire } from './fixtures/decision-wire.mjs';
 import { checkCompactInput } from './fixtures/compact-input.mjs';
 import { checkSpeechTurn } from './fixtures/speech-turn.mjs';
+import { installParentPackage } from './fixtures/parent-package.mjs';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
 const scratch = resolve(project, '.artifacts', 'tests');
@@ -52,6 +53,7 @@ async function installFixture(parent) {
 export async function apply(ctx) {
   const games = ctx.get('games');
   ctx.provide('test-table-host-capabilities', { taskData:ctx.sessions.transientTaskData === true,
+    contextReceipts:typeof ctx.sessions.appendContext === 'function',
     currentPersona:typeof ctx.sessions.currentPersona === 'function' });
   ctx.tools.registerTransient({name:'fixture_local_weather',description:'Read the synthetic local weather.',danger:'safe',
     schema:{type:'object',properties:{},additionalProperties:false},
@@ -80,7 +82,6 @@ function fixtureModel() {
       afterGame = JSON.stringify(messages);
       return reply('收到。');
     }
-    if (isSummaryWrite(request)) return reply('已记下。');
     const actualPrompt = JSON.stringify(messages);
     for (const marker of [priorConversation, priorFact, priorLocalFact, basePersona]) {
       assert.ok(actualPrompt.includes(marker), 'full game input omitted a seeded host context marker');
@@ -175,6 +176,7 @@ async function checkUnavailableTableMode({app, root, request, api, catalog, read
 
 async function checkGameAccess({ app, origin, api, request, catalog, post, wait, read, cookie, oldId, session, prepared }) {
   const lifetime = new AbortController();
+  const previousModel = app.llm.chat;
   const gameId = 'frame-fixture';
   const service = app.runtime.services.get('games').value;
   const declaration = { id: gameId, title: '画面授权测试',
@@ -313,7 +315,7 @@ async function checkGameAccess({ app, origin, api, request, catalog, post, wait,
     await post(permission(false));
     assert.equal((await catalog()).access.games.length,0);
     if (isolated) await post({op:'settings',inputContextMode:'full'});
-  } finally { lifetime.abort(); }
+  } finally { app.llm.chat = previousModel; lifetime.abort(); }
 }
 
 async function playWithoutWhale({app, gameId, post, read, wait}) {
@@ -378,17 +380,8 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
         await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
       }
     });
-    if (process.env.WHALELIFE_GAME_PACKAGE) {
-      const pkg = await readFile(process.env.WHALELIFE_GAME_PACKAGE);
-      const sha256 = createHash('sha256').update(pkg).digest('hex');
-      const cache = join(root, '.artifacts', 'official-packages');
-      await mkdir(cache, { recursive: true });
-      await writeFile(join(cache, sha256 + '.wlpkg.gz'), pkg);
-      const { installOfficialFiles, inspectOfficialFiles } = await import(new URL('official-package-files.ts', host));
-      const spec = { directory: 'plugins/games', sha256 };
-      await installOfficialFiles(root, spec);
-      assert.equal((await inspectOfficialFiles(root, spec)).state, 'installed');
-    } else await installProgram(join(root, 'plugins', 'games'));
+    if (process.env.WHALELIFE_GAME_PACKAGE) await installParentPackage(root,host);
+    else await installProgram(join(root, 'plugins', 'games'));
     await installFixture(join(root, 'plugins', 'games'));
     await mkdir(join(root, 'config'));
     await writeFile(join(root,'fixture.md'),basePersona);
@@ -411,7 +404,7 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     }
     assert.equal(app.runtime.services.has('vision'), false);
     const model = fixtureModel();
-    const {taskData:prepared,currentPersona} = app.runtime.records.get(child).local.get('test-table-host-capabilities');
+    const {taskData:prepared,currentPersona,contextReceipts} = app.runtime.records.get(child).local.get('test-table-host-capabilities');
     checkExpectedTaskData(prepared);
     const inviteeName = currentPersona ? localName : null;
     const seatName = inviteeName ?? '本地 AI';
@@ -508,6 +501,9 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     assert.deepEqual(game.seating, fixtureInfo.seating);
     const listing = { id: game.id, title: game.title, category: game.category };
     const initial = await catalog();
+    checkExpectedContextReceipts(contextReceipts);
+    assert.equal(initial.contextReceipts,contextReceipts);
+    assert.equal(initialTable.contextReceipts,contextReceipts);
     const isolated = initial.inputContext.tableAvailable;
     assert.equal(typeof isolated,'boolean');
     if (process.env.WHALELIFE_EXPECT_TABLE_CONTEXT !== undefined) {
@@ -515,7 +511,7 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     }
     if (!isolated) assert.ok(initial.inputContext.reason?.trim());
     assert.deepEqual(initialTable.inputContext,initial.inputContext);
-    assert.deepEqual(initial, { games: [listing], active: null, history: [], inputContext: initial.inputContext, inviteeName,
+    assert.deepEqual(initial, { games: [listing], active: null, history: [], inputContext: initial.inputContext, inviteeName, contextReceipts,
       settings: { keepReflection: true, contextMode: 'summary', inputContextMode:'full' },
       access: { games: [], hearing: { providerId:'vision', providerName:'视听理解', available:false } } });
     for (const inputContextMode of isolated ? [null,'recent'] : [null,'recent','table']) {
@@ -671,18 +667,11 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     assert.equal(model.postgameReplies(),priorCalls);
     const summary = await play(true);
     await checkPostgame({...postgameApi, id:summary});
-    async function returnedSummaries() {
-      return (await app.memory.readSession(session)).filter(row => row.type === 'message' && row.role === 'user' &&
-        row.channel === 'plugin' && row.account === 'games' && row.origin?.plugin === 'games' &&
-        row.session === session && row.peer === session && row.text.startsWith('【游戏平台 · 局后总结 · '));
-    }
-    const transfers = await returnedSummaries();
-    assert.equal(transfers.length,1,'only the invited summary table wrote a reflection into ordinary history');
-    const [transfer] = transfers;
-    assert.ok(transfer.text.startsWith('【游戏平台 · 局后总结 · ' + summary));
-    assert.ok(transfer.text.includes(reflection));
-    assert.ok(transfer.text.includes('games_replay'));
-    for (const privateText of [playerChat,whaleChat,afterChat,afterReply]) assert.ok(!transfer.text.includes(privateText));
+    const summaryState = (await read('?id=' + summary)).match;
+    assert.equal(summaryState.contextReturnPending === true,!contextReceipts);
+    assert.equal(summaryState.summaryInHistory === true,contextReceipts);
+    const conversation = (await app.memory.readSession(session)).filter(row => row.type === 'message');
+    assert.ok(conversation.every(row => !row.text?.includes(reflection)));
     const replaySummary = (id,round) => app.tools.call('games_replay',{id:summary,round},{id,permission:'full'});
     const rememberedRound = await replaySummary(session,1);
     assert.equal(rememberedRound.result.id,summary);
@@ -697,9 +686,7 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     assert.deepEqual([...model.fullModesWithTableChat].sort(), ['chat','postgame','reflection','turn']);
     const memory = await app.memoryEngine.state(session);
     const notes = memory.records.filter(row => row.origin?.action === '局后感想');
-    assert.ok(notes.length > 1);
-    const originalText = notes.map(note => note.text.replace(/^（\d+\/\d+）/u, '')).join('');
-    assert.equal(originalText, reflection);
+    assert.equal(notes.length,0,'a receipt must not also create a retrievable experience');
     const saved = JSON.stringify(memory);
     assert.ok(!saved.includes(playerChat));
     assert.ok(!saved.includes(whaleChat));
@@ -713,19 +700,21 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     oldSummary.endedAt = '2025-01-01T09:00:00.000Z';
     oldSummary.reflection = '旧桌感想：还记得朋友一直陪我等船。';
     delete oldSummary.summaryInHistory;
+    delete oldSummary.contextReturnPending;
     await app.memoryEngine.experience(session,'games',{event_id:'game-' + oldSummary.id + '-1',outcome:'succeeded',
       text:oldSummary.reflection,occurred_at:oldSummary.endedAt,origin:{plugin:'games',platform:'游戏平台',action:'局后感想'}});
     await app.runtime.action('games','stop');
     await writeFile(join(matches,oldSummary.id + '.json'),JSON.stringify(oldSummary));
     await app.runtime.action('games','start');
-    assert.equal((await returnedSummaries()).length,1);
-    const returnLegacy = () => post({op:'returnSummary',id:oldSummary.id});
-    await Promise.all([returnLegacy(),returnLegacy()]);
-    await returnLegacy();
-    assert.equal((await read('?id=' + oldSummary.id)).match.summaryInHistory,true);
-    const recovered = (await returnedSummaries()).filter(row => row.text.includes(oldSummary.id));
-    assert.equal(recovered.length,1);
-    assert.ok(recovered[0].text.includes(oldSummary.reflection));
+    const restore = {op:'returnSummary',id:oldSummary.id};
+    if (contextReceipts) {
+      await Promise.all([post(restore),post(restore)]);
+      await post(restore);
+      assert.equal((await read('?id=' + oldSummary.id)).match.summaryInHistory,true);
+    } else {
+      assert.equal((await request(api,restore)).status,400);
+      assert.ok(!(await read('?id=' + oldSummary.id)).match.summaryInHistory);
+    }
     assert.equal((await app.memoryEngine.state(session)).records.filter(row => row.text === oldSummary.reflection).length,1);
     // Use the installed parent HTTP routes. Observe the prompt sent by the host on an
     // unrelated ordinary chat, without invoking the replay tool or searching episodes.
@@ -746,8 +735,8 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     const fullId = (await read()).active.id;
     await post({op:'chat', id:fullId, text:startMarker});
     await wait(s => !s.busy && s.active.events.some(e => e.text === whaleChat));
-    // Exceed a single host enqueue. Both ends and the intervening Unicode text must survive.
-    const longChats = Array.from({length:9}, (_, i) => '夹具长消息' + i + ' ' + '记录🐳'.repeat(450));
+    // The chat text alone exceeds one host receipt part, even counting Unicode code points.
+    const longChats = Array.from({length:25}, (_, i) => '夹具长消息' + i + ' ' + '记录🐳'.repeat(450));
     for (const text of longChats) {
       await post({op:'chat', id:fullId, text});
       await wait(s => !s.busy);
@@ -764,18 +753,38 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     const full = (await advanceRound()).active;
     assert.equal(full.contextMode, 'full');
     assert.equal(full.reflectionStatus, 'saved');
+    assert.equal(full.contextReturnPending === true,!contextReceipts);
+    assert.equal(fullTexts.length,0,'writing the full table must not open a model turn');
     const archive = (await read('?id=' + fullId)).match;
     assert.equal(archive.moves.length, 5);
     await checkPostgame({...postgameApi, id:fullId});
     await app.runtime.action('games','reload');
+    const {settings,memberships} = await app.memoryEngine.state(session);
+    await app.memoryEngine.settings(session,{...settings,enabled:false,recall_tokens:0},memberships);
     await app.sessions.chat(session, '接着聊今天的安排吧。', () => {});
-    const nextContext = JSON.stringify(fullTexts.at(-1));
+    const nextContext = fullTexts.at(-1).map(message => typeof message.content === 'string'
+      ? message.content : JSON.stringify(message.content)).join('\n');
+    const parts = receiptParts(fullTexts.at(-1)).filter(part => part.origin.action === '完整对局');
+    if (contextReceipts) {
+      assert.ok(parts.length > 1);
+      for (const [index,part] of parts.entries()) {
+        assert.equal(part.part_index,index);
+        assert.equal(part.part_count,parts.length);
+        assert.deepEqual(part.author,{type:'plugin',id:'games'});
+      }
+      const text = parts.map(part => part.text.slice(part.text.indexOf('\n')+1)).join('');
+      for (const line of longChats) assert.ok(text.includes(line),'a long chat was corrupted at a receipt part boundary');
+    } else assert.equal(parts.length,0);
+    assert.equal(nextContext.split(reflection).length-1,contextReceipts ? 1 : 0);
+    assert.equal(nextContext.split(oldSummary.reflection).length-1,contextReceipts ? 1 : 0);
     for (const marker of [startMarker, endMarker, whaleChat, ...archive.moves.map(move => move.view.board[0]),
       ...archive.events.filter(e => e.kind === 'action').map(e => e.text)]) {
-      assert.ok(nextContext.includes(marker), 'ordinary chat missing public table detail: ' + marker);
+      assert.equal(nextContext.includes(marker),contextReceipts,'incorrect ordinary visibility for: ' + marker);
     }
-    for (let i = 0; i < longChats.length; i++) assert.ok(nextContext.includes('夹具长消息' + i + ' '));
-    assert.ok(nextContext.indexOf(startMarker) < nextContext.indexOf(endMarker));
+    for (let i = 0; i < longChats.length; i++) assert.equal(nextContext.includes('夹具长消息' + i + ' '),contextReceipts);
+    if (contextReceipts) assert.ok(nextContext.indexOf(startMarker) < nextContext.indexOf(endMarker));
+    const messages = (await app.memory.readSession(session)).filter(row => row.type === 'message');
+    for (const row of messages) assert.ok(![startMarker,endMarker,reflection,oldSummary.reflection].some(text => row.text?.includes(text)));
     assert.ok(!nextContext.includes('仅适配器可见的夹具种子'));
     assert.ok(!nextContext.includes('没有邀请鲸鲸的桌聊'));
     assert.ok(!nextContext.includes(afterChat) && !nextContext.includes(afterReply));
@@ -783,12 +792,19 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     const otherContext = JSON.stringify(fullTexts.at(-1));
     assert.ok(!otherContext.includes(startMarker) && !otherContext.includes(endMarker));
     assert.ok(!otherContext.includes(reflection));
-    if (isolated) await checkSupportedInputMode({app,catalog,read,post,wait,session,oldId:first,game,seatName,reply});
+    if (isolated) await checkSupportedInputMode({app,catalog,read,post,wait,session,oldId:first,game,seatName,reply,contextReceipts,priorReceipt:startMarker});
     await checkGameAccess({app,origin,api,request,catalog,post,wait,session,read,cookie,oldId:first,prepared});
-    await checkDecisionWire({app,post,read,wait,isolated,prepared,reply,firstTable,session,t});
-    await checkCompactInput({app,post,read,wait,isolated,reply});
-    await checkSpeechTurn({app,post,read,wait,session,isolated,prepared,seatName,reply});
-    if (!isolated) await checkUnavailableTableMode({app,root,request,api,catalog,read,post,wait});
+    // These capacity and tool-scope probes need their original seeded conversation and
+    // a fresh model budget, independent of the long full-game transcript just tested.
+    const decisionSession = await app.sessions.current({create:true});
+    try {
+      await app.memoryEngine.saveLocalFacts(decisionSession,priorLocalFact);
+      await app.sessions.chat(decisionSession,priorConversation,() => {});
+      await checkDecisionWire({app,post,read,wait,isolated,prepared,reply,firstTable,session:decisionSession,t});
+      await checkCompactInput({app,post,read,wait,isolated,reply});
+      await checkSpeechTurn({app,post,read,wait,session:decisionSession,isolated,prepared,seatName,reply,contextReceipts});
+      if (!isolated) await checkUnavailableTableMode({app,root,request,api,catalog,read,post,wait});
+    } finally { await app.sessions.current({id:session}); }
     if (currentPersona) {
       app.config.channels.web.persona = 'tide';
       assert.equal((await read()).inviteeName,otherName);

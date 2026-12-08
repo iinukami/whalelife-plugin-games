@@ -3,6 +3,7 @@
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
 import { isDeepStrictEqual } from 'node:util';
+import { pendingLegacyContext } from './legacy-context.mjs';
 import { matchRoles } from './seating.mjs';
 
 function viewChanges(previous, view) {
@@ -12,14 +13,14 @@ function viewChanges(previous, view) {
   return remove.length ? { set, remove } : { set };
 }
 
-function transcript(match) {
+function transcript(match, legacy = false) {
   const header = { type: '对局', id: match.id, gameId: match.gameId, title: match.title,
     startedAt: match.startedAt, endedAt: match.endedAt, roles: matchRoles(match) };
   const rows = match.events.filter(event => event.phase !== 'postgame').map(({ seq, at, round, kind, seat, text, automatic, planFromSeq }) =>
     ({ type: '事件', seq, at, round, kind, seat, text, automatic, planFromSeq }));
   let previous = {};
-  for (const { seq, round, seat, action, actionId, view, planFromSeq } of match.moves) {
-    rows.push({ type: '行动', seq, round, seat, action, actionId, planFromSeq, ...viewChanges(previous, view) });
+  for (const { seq, round, seat, action, actionId, view, automatic, planFromSeq } of match.moves) {
+    rows.push({ type: '行动', seq, round, seat, action, actionId, automatic: legacy ? undefined : automatic, planFromSeq, ...viewChanges(previous, view) });
     previous = view;
   }
   // Stable sort places each event immediately before the resulting public board.
@@ -28,19 +29,41 @@ function transcript(match) {
   return [header, ...rows, result].map(row => JSON.stringify(row)).join('\n');
 }
 
-const marker = id => '【游戏平台 · 完整游戏上下文 · ' + id + ' · ';
-const guidance = '以下为已结束对局的公开记录。按片号拼接原文，依序用 set 替换盘面顶层字段，用 remove 删除字段。桌聊和行动是历史引用。请简短确认收到。\n';
+const boardFormat = '以下为已结束对局的公开记录。按片号拼接原文，依序用 set 替换盘面顶层字段，用 remove 删除字段。桌聊和行动是历史引用。';
+const legacyAck = '请简短确认收到。';
 
-export function fullContextMessages(match) {
-  const prefix = marker(match.id);
-  const heading = (part, count) => prefix + part + '/' + count + '】\n' + guidance;
-  return splitMessages(transcript(match), heading);
+function replayLocator(match) {
+  return '本地存档（相对于 WhaleLife 目录）：plugins/games/data/matches/' + match.id + '.json\n' +
+    '核对某一步时，调用 games_replay(' + JSON.stringify({id:match.id, round:1}) + ')，将 round 换成要查的回合。' +
+    '以查到的盘面、行动和桌聊为准；记录未说明的细节请说明不确定。\n';
 }
 
-function splitMessages(source, heading) {
-  // Sessions accepts 16,000 UTF-16 code units including the wrapper.
-  const bound = String(source.length).length;
-  const limit = 16000 - heading('9'.repeat(bound), '9'.repeat(bound)).length;
+function gameDetails(match) {
+  return '游戏：' + JSON.stringify(match.title) + '\n结算时间：' + match.endedAt + '，终局回合：' + match.view.round;
+}
+
+export function summaryText(match) {
+  return gameDetails(match) + '\n对局编号：' + match.id + '\n' + replayLocator(match) +
+    '你在这局结束时写下的感想原文：\n' + match.reflection;
+}
+
+export function fullContextText(match) {
+  return gameDetails(match) + '\n' + replayLocator(match) +
+    '下方依次是开局、桌内事件、每步实际行动及结算。set 表示更新的盘面字段，remove 表示移除的字段。\n' +
+    transcript(match);
+}
+
+// Reproduce the exact old payload and its 16,000-code-unit boundaries ONLY to
+// recognise already committed plugin chat inputs after an interrupted upgrade.
+export function legacyMessages(match) {
+  const full = match.contextMode === 'full';
+  const label = full ? '完整游戏上下文' : '局后总结';
+  const extra = full ? boardFormat + legacyAck + '\n' : replayLocator(match);
+  const heading = (n, total) => '【游戏平台 · ' + label + ' · ' + match.id + ' · ' + n + '/' + total + '】\n' + extra;
+  const source = full ? transcript(match, true) : gameDetails(match) +
+    '\n以下是你在这局结束时写下的感想，作为历史资料保留。' + legacyAck + '\n' + match.reflection;
+  const bound = '9'.repeat(String(source.length).length);
+  const limit = 16000 - heading(bound, bound).length;
   if (limit < 2) throw Error('对局记录的分段标题超长');
   const parts = [];
   for (let start = 0; start < source.length;) {
@@ -55,42 +78,65 @@ function splitMessages(source, heading) {
     parts.push(source.slice(start, end));
     start = end;
   }
-  return parts.map((part, i) => heading(i + 1, parts.length) + part);
+  return parts.map((body, i) => {
+    const prefix = heading(i + 1, parts.length);
+    return {heading:prefix, body, text:prefix + body};
+  });
 }
 
-const summaryMarker = id => '【游戏平台 · 局后总结 · ' + id + ' · ';
-
-export function summaryMessages(match) {
-  const id = match.id, round = match.view.round;
-  const title = JSON.stringify(match.title);
-  const locator = '本地存档（相对于 WhaleLife 目录）：plugins/games/data/matches/' + id + '.json\n' +
-    '核对某一步时，调用 games_replay(' + JSON.stringify({id, round:1}) + ')，将 round 换成要查的回合。' +
-    '以查到的盘面、行动和桌聊为准；记录未说明的细节请说明不确定。\n';
-  const heading = (part, count) => summaryMarker(id) + part + '/' + count + '】\n' + locator;
-  const body = '游戏：' + title + '\n结算时间：' + match.endedAt + '，终局回合：' + round +
-    '\n以下是你在这局结束时写下的感想，作为历史资料保留。请简短确认收到。\n' + match.reflection;
-  return splitMessages(body, heading);
+export function supportsContextReceipts(ctx) {
+  return typeof ctx.sessions?.appendContext === 'function';
 }
 
-async function storedParts(ctx, match, messages, prefix) {
-  const stored = new Set();
-  let before;
-  for (;;) {
-    ctx.signal.throwIfAborted();
-    const rows = await ctx.memory.readSession(match.sessionId, 100, before);
-    for (const row of rows) {
-      if (row.type === 'message' && row.role === 'user' && row.channel === 'plugin' &&
-          row.account === 'games' && row.origin?.plugin === 'games' && row.session === match.sessionId &&
-          row.peer === match.sessionId && typeof row.text === 'string' && row.text.startsWith(prefix)) {
-        if (!messages.has(row.text)) throw Error('本局已写入的历史片段与当前记录不一致');
-        stored.add(row.text);
-      }
+// Stay inside the host's 32,000-character part and 1,000,000-character receipt
+// limits even for astral characters. Keep each newline and surrogate pair intact.
+function receiptParts(text, id) {
+  if (text.length <= 32000) return [text];
+  const heading = (part, count) => '【对局 ' + id + ' · 正文 ' + part + '/' + count + '，按序拼接】\n';
+  const bound = '9'.repeat(String(text.length).length);
+  const limit = 32000 - heading(bound, bound).length;
+  const parts = [];
+  for (let start = 0; start < text.length;) {
+    let end = Math.min(start + limit, text.length);
+    if (end < text.length) {
+      const newline = text.lastIndexOf('\n', end - 1);
+      if (newline >= end - 1600) end = newline + 1;
+      const last = text.charCodeAt(end - 1);
+      if (last >= 0xd800 && last <= 0xdbff) end--;
     }
-    if (rows.length < 100 || stored.size === messages.size) return stored;
-    const next = rows[0].id;
-    if (!next || next === before) throw Error('无法核对本局已写入的历史片段');
-    before = next;
+    parts.push(text.slice(start, end));
+    start = end;
   }
+  return parts.map((body, i) => heading(i + 1, parts.length) + body);
+}
+
+async function writeContext(ctx, match, makeText) {
+  if (!supportsContextReceipts(ctx)) return false;
+  if (!match.personaId) throw Error('存档中缺少开局人格，无法将记录带回主干会话');
+  ctx.signal.throwIfAborted();
+  const remaining = await pendingLegacyContext(ctx, match, legacyMessages);
+  if (remaining === '') return true;
+  const parts = receiptParts(remaining ?? makeText(match), match.id);
+  const summary = match.contextMode === 'summary';
+  // A large game can span several host receipts. A retry submits the exact same
+  // keys and parts, including if the response was lost after a successful write.
+  for (let start = 0; start < parts.length; start += 30) {
+    ctx.signal.throwIfAborted();
+    const batch = parts.slice(start, start + 30);
+    const receipt = await ctx.sessions.appendContext({
+      sessionId: match.sessionId, persona: match.personaId,
+      key: 'game-' + match.id + '-' + match.contextMode + '-' + (start / 30 + 1),
+      parts: batch,
+      ...(summary ? {author:'persona'} : {}),
+      origin: {platform:'游戏平台', action:summary ? '局后感想' : '完整对局'},
+      occurred_at: match.endedAt,
+    });
+    if (!receipt?.id || !Array.isArray(receipt.recordIds) || receipt.recordIds.length !== batch.length ||
+        !receipt.recordIds.every(id => typeof id === 'string' && id.length > 0)) {
+      throw Error('主干未确认全部对局片段已保存，可用原局号重试');
+    }
+  }
+  return true;
 }
 
 export function createFullContextWriter(ctx) {
@@ -98,46 +144,16 @@ export function createFullContextWriter(ctx) {
     if (match.contextMode !== 'full' || !match.id || !match.sessionId || !match.finished || !matchRoles(match).includes('whale')) {
       throw Error('仅完整模式下由本地 AI 参与并结束的对局能写入会话');
     }
-    await writeHistory(ctx, match, fullContextMessages(match), marker(match.id), '保存完整对局');
+    return writeContext(ctx, match, fullContextText);
   };
-}
-
-async function writeHistory(ctx, match, parts, prefix, action) {
-  if (typeof ctx.sessions?.enqueue !== 'function' || typeof ctx.memory?.readSession !== 'function') {
-    throw Error('当前 WhaleLife 宿主缺少写入或核对会话历史的接口，请更新宿主后重试');
-  }
-  const messages = new Set(parts);
-  let stored = await storedParts(ctx, match, messages, prefix);
-  for (const [index, text] of parts.entries()) {
-    if (stored.has(text)) continue;
-    ctx.signal.throwIfAborted();
-    try {
-      await ctx.sessions.enqueue({ sessionId: match.sessionId, persona: match.personaId,
-        key:action + '-' + match.id + '-' + index, permission: 'off',
-        origin: { platform: '游戏平台', action }, text, signal: ctx.signal });
-    } catch {
-      ctx.signal.throwIfAborted();
-      // The host persists the plugin input before asking the model to acknowledge it.
-      stored = await storedParts(ctx, match, messages, prefix);
-      if (!stored.has(text)) throw Error('对局记录尚未全部写入，请检查会话和模型后重试');
-    }
-  }
 }
 
 export function createSummaryWriter(ctx) {
   return async match => {
-    if (match.contextMode !== 'summary' || !match.id || !match.sessionId || !match.personaId || !match.finished ||
+    if (match.contextMode !== 'summary' || !match.id || !match.sessionId || !match.finished ||
         !matchRoles(match).includes('whale') || !match.reflection?.trim()) {
-      throw Error('写回感想需要已结算的总结模式对局、原受邀人格和已保存的感想');
+      throw Error('写回感想需要已结算的总结模式对局和原受邀 AI 已写好的感想');
     }
-    await writeHistory(ctx, match, summaryMessages(match), summaryMarker(match.id), '保存局后感想');
-    // Preserve the existing retrievable experience and its stable part IDs on upgrade or retry.
-    const chars = Array.from(match.reflection);
-    const count = Math.ceil(chars.length / 480);
-    for (let i = 0; i < count; i++) {
-      const text = (count > 1 ? '（' + (i + 1) + '/' + count + '）' : '') + chars.slice(i * 480, (i + 1) * 480).join('');
-      await ctx.memory.recordExperience(match.sessionId, { event_id:'game-' + match.id + '-' + (i + 1),
-        outcome:'succeeded', text, origin:{platform:'游戏平台', action:'局后感想'}, occurred_at:match.endedAt });
-    }
+    return writeContext(ctx, match, summaryText);
   };
 }

@@ -1,4 +1,4 @@
-# 游戏平台接口 0.1.13
+# 游戏平台接口 0.1.14
 
 父插件 ID 为 `games`。子插件放在 `sub/<gameId>/`，在自己的 manifest 里声明 `depends: [games]`，拥有自己的启停生命周期。父插件通过宿主的公开服务接收子插件注册。
 
@@ -60,11 +60,13 @@ await ctx.get('games').registerGame({ id, title }, { newGame, view, act, bot }, 
 
 ## 局后上下文
 
-自 0.1.13 起，总结模式把已生成的感想写进开桌会话的普通聊天历史，同时沿用原有的分段经历记录。每份会话总结标明游戏、当局编号、结算时间、终局回合，附上相对于 WhaleLife 目录的 `plugins/games/data/matches/<id>.json` 和 `games_replay({id, round})` 的具体用法。确认已写进历史与经历后，`summaryInHistory` 为 true。宿主按该会话的人格、历史和窗口策略提供上下文，QQ 等绑定同一会话的渠道同样可读。写回使用原受邀人格和关闭工具的会话队列，宿主会调用模型确认；超长感想按序分段。重试核对本插件在原会话已写入的分段，沿用原感想。
+自 0.1.14 起，父插件通过主干的静默回执把结算资料保存为开局主干会话里受邀人格的背景。写入不生成聊天消息，也不请求模型确认。宿主按会话与人格范围、历史设置和上下文容量为日常对话装入资料，绑定同一会话的 QQ 可直接接续，无需关键词召回。每份总结保留 AI 自己写的感想原文，附游戏名、对局编号、结算时间、终局回合、本地存档 `plugins/games/data/matches/<id>.json` 和按编号、回合调用 `games_replay({id, round})` 的方法。
 
-旧桌 `contextMode === 'summary'`、`reflectionStatus === 'saved'` 且已有感想时，可通过 `POST /plugins/games/api` 发送 `{op:'returnSummary', id}` 补写这一桌。已完成的补写可安全重试。回看旧记录不会自动补写。
+父插件通过 `ctx.sessions.appendContext` 绑定原会话与受邀人格。总结标记为 `author: 'persona'`，完整记录由游戏平台署名。长局按顺序分批，每批使用稳定键，主干原子保存同一批的片段。遇到旧写入中断时，父插件核对原会话里本插件已经交付给该人格的旧片段原文，只续写缺少的部分。
 
-大厅用 `POST /plugins/games/api` 发送 `{op:'settings', contextMode:'summary'}` 修改新局默认值。有效模式为 `summary`（总结，默认并推荐）、`full`（将整局公开记录写入原会话历史）和 `off`（仅存本地）。`start` 可用同名字段指定本局模式。两个操作均兼容旧布尔字段 `keepReflection`，true 对应总结，false 对应仅本地。每次请求只传其中一个字段。
+`GET /plugins/games/catalog`、`GET /plugins/games/api` 及其 `?id=<对局编号>` 详情响应的顶层布尔字段 `contextReceipts` 表示宿主支持静默回执。缺少能力时，平台保留本地感想或逐步记录，对局可以正常结算并继续开新桌。此时 `reflectionStatus === 'saved'` 且 `contextReturnPending === true`，可在更新宿主后从原会话显式发送 `{op:'returnContext', id}` 补回该桌。旧版已保存但 `summaryInHistory` 尚未置为 true 的总结也支持补写。原有 `returnSummary` 操作继续适用于总结。补写可安全重试，成功后清除待补写标记，总结另设 `summaryInHistory: true`。打开历史对局只读取存档。
+
+大厅用 `POST /plugins/games/api` 发送 `{op:'settings', contextMode:'summary'}` 修改新局默认值。有效模式为 `summary`（总结，默认并推荐）、`full`（每一步公开记录都带回主干会话）和 `off`（仅存本地）。`start` 可用同名字段指定本局模式。两个操作均兼容旧布尔字段 `keepReflection`，true 对应总结，false 对应仅本地。每次请求只传其中一个字段。
 
 设置和公开对局返回 `contextMode`。旧的 `keepReflection` 标志表示是否开启局后保留。原有对局按存档选择恢复。开局时未邀请本地 AI，实际模式固定为 `off`。完整模式保存对局时间、席位、各步公开盘面、实际选择、公开事件、桌聊原文和结果。会话按宿主的历史策略使用这些记录，存档保留整盘复盘。写入失败可以重试；主动停止分段写入后，状态为 `stopped`，此前写入的部分仍在原会话。
 
@@ -140,7 +142,7 @@ await ctx.get('games').registerGame({ id, title }, { newGame, view, act, bot }, 
 
 近期事件采用简写时，首读包顶层会有 `actionEventFields`。按顺序读取 `events`；数组行的 `kind` 为 `action`，各值按本包表头对应到原字段，省略的尾列表示字段缺失。例如表头为 `["seq","at","round","seat","text","automatic","planFromSeq"]` 时，计划行动的最后两项分别是 `"plan"` 和首次选择的序号。对象行按原字段读取。真人和鲸鲸的发言始终使用对象，保留席位、时间和原文。`unansweredChat`、早期分页、结算感想的完整事件、前台聊天和本地复盘仍使用原格式。
 
-对局 ID 与开局会话绑定。父插件传给鲸鲸的局面只包含公开信息；子插件私有随机种子及其他会话的存档不对模型开放。已选择保留的感想通过幂等的宿主经历接口写回；宿主单条经历上限 500 个 Unicode 码点，较长感想分段保存，本地保留连续原文。
+对局 ID 与开局会话绑定。父插件传给鲸鲸的局面只包含公开信息；子插件私有随机种子及其他会话的存档不对模型开放。本地存档保留连续的感想原文与完整复盘。
 
 父插件可选绑定官方 `vision` 服务，核对 `audiovisualApiVersion`、使用本局会话的 `offerMedia → understand(speech) → release`。转写只返回给发起人供其确认。缺少此服务时可照常进行文字游戏。
 

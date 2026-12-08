@@ -210,9 +210,10 @@ function renderHistory() {
   byId('no-matches').textContent = query ? '没有找到匹配的对局。' : '当前会话还没有对局记录。';
 }
 
-function showContextSettings({settings, inputContext}) {
+function showContextSettings({settings, inputContext, contextReceipts}) {
   const mode = settings.contextMode ?? (settings.keepReflection === false ? 'off' : 'summary');
   for (const option of contextSetting.elements) option.checked = option.value === mode;
+  byId('context-receipt-help').hidden = contextReceipts === true;
   const inputMode = settings.inputContextMode ?? 'full';
   for (const option of inputContextSetting.elements) option.checked = option.value === inputMode;
   const available = inputContext?.tableAvailable === true;

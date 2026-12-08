@@ -12,7 +12,7 @@ import { Archive } from '../src/archive.mjs';
 import { GameAccess } from '../src/access.mjs';
 import { Tables } from '../src/table.mjs';
 import { createWhale } from '../src/whale.mjs';
-import { fullContextMessages } from '../src/context.mjs';
+import { fullContextText } from '../src/context.mjs';
 import { transcribe } from '../src/plugin.mjs';
 import { adapter, fixtureInfo } from './fixtures/table-adapter.mjs';
 
@@ -210,10 +210,14 @@ test('new tables inherit the last saved reflection choice and existing tables re
   assert.equal((await f.tables.replay('session-c', invited)).contextMode, 'full', 'existing games keep their chosen mode');
   assert.equal((await f.tables.replay('session-d', alone)).contextMode, 'off');
   const old = await f.read();
+  assert.equal(old.contextReceiptVersion,1);
+  assert.equal(Object.hasOwn(await f.tables.replay('session-a',f.id),'contextReceiptVersion'),false);
   delete old.contextMode;
+  delete old.contextReceiptVersion;
   for (const [keepReflection, mode] of [[false, 'off'], [true, 'summary']]) {
     await f.archive.save({ ...old, keepReflection });
     assert.equal((await f.tables.replay('session-a', f.id)).contextMode, mode);
+    assert.equal((await f.read()).contextReceiptVersion,undefined);
   }
 });
 
@@ -385,7 +389,7 @@ test('summary and full retries freeze the same ending before newly persisted pos
     await f.archive.save({...match, sessionId:session, id, contextMode:mode, reflectionStatus:'pending'});
     const remember = [];
     f.tables.writeSummary = async record => { remember.push(record.reflection); };
-    f.tables.writeFullContext = async record => { remember.push(fullContextMessages(record).join('\n')); };
+    f.tables.writeFullContext = async record => { remember.push(fullContextText(record)); };
     f.tables.whale.decide = async ({mode:task, match:input}) => {
       if (task === 'postgame') return {say:'另外回复'};
       assert.equal(task,'reflection');
@@ -463,6 +467,48 @@ test('an unsuccessful old-summary return can be retried; other retention modes a
   await f.tables.human('session-a',command);
   assert.equal((await f.read()).summaryInHistory,true);
   assert.equal(writes,2);
+});
+
+test('an older host finishes both modes locally; either can be returned to the opening session after upgrade', async t => {
+  const f = await fixture(t);
+  const archived = { ...await f.read(), finished:true, keepReflection:true, settlementSeq:1,
+    inputContextMode:'table', personaId:'invited-at-opening' };
+  const reopened = new Archive(f.archive.path);
+  const received = [];
+  const accept = async match => {
+    received.push([match.sessionId, match.personaId, match.id, match.contextMode]);
+    return true;
+  };
+  const noNewModel = () => assert.fail('returning an existing record must not start a model turn');
+  const upgraded = new Tables(reopened, {decide:noNewModel}, accept, new AbortController().signal, undefined, accept);
+  for (const mode of ['summary','full']) {
+    const session = 'receipt-' + mode;
+    const id = await f.tables.start(session, fixtureInfo.id, mode, {inviteWhale:true});
+    const summary = mode === 'summary';
+    await f.archive.save({ ...archived, sessionId:session, id, contextMode:mode,
+      ...(summary ? {reflection:'原作者已经写好的感想。', reflectionStatus:'writing'} : {reflectionStatus:'pending'}) });
+    f.tables.writeSummary = f.tables.writeFullContext = () => false;
+    await f.tables.human(session,{op:'retry',id});
+    await f.tables.jobs.get(id);
+    const saved = await f.tables.replay(session,id);
+    assert.equal(saved.reflectionStatus,'saved');
+    assert.equal(saved.contextReturnPending,true);
+    assert.equal(saved.summaryInHistory,undefined);
+    if (summary) assert.equal(saved.reflection,'原作者已经写好的感想。');
+    await f.tables.start(session,fixtureInfo.id,'off');
+    await assert.rejects(f.tables.human(session,{op:'returnContext',id}),/已保存在本地/);
+    assert.equal(f.replies.length,0);
+    await reopened.open();
+    await assert.rejects(upgraded.human('other',{op:'returnContext',id}),/当前会话/);
+    if (!summary) await assert.rejects(upgraded.human(session,{op:'returnSummary',id}),/感想/);
+    await Promise.all([1,2].map(() => upgraded.human(session,{op:'returnContext',id})));
+    const returned = await upgraded.replay(session,id);
+    assert.equal(returned.contextReturnPending,undefined);
+    assert.equal(returned.summaryInHistory,summary ? true : undefined);
+    assert.deepEqual(returned.moves,saved.moves);
+    await upgraded.human(session,{op:'returnContext',id});
+    assert.deepEqual(received.filter(call => call[2] === id),[[session,archived.personaId,id,mode]]);
+  }
 });
 
 test('a failed new summary keeps the same reflection for retry and allows stopping an interrupted write', async t => {

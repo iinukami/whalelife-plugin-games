@@ -8,7 +8,7 @@ import { Archive } from './archive.mjs';
 import { GameAccess } from './access.mjs';
 import { Tables } from './table.mjs';
 import { createWhale } from './whale.mjs';
-import { createFullContextWriter, createSummaryWriter } from './context.mjs';
+import { createFullContextWriter, createSummaryWriter, supportsContextReceipts } from './context.mjs';
 
 const base = '/plugins/games/';
 async function body(req, limit) {
@@ -75,6 +75,7 @@ export async function apply(ctx) {
   await archive.open();
   const template = await readFile(new URL('../web/index.html', import.meta.url), 'utf8');
   const whale = createWhale(ctx);
+  const contextReceipts = supportsContextReceipts(ctx);
   async function currentInviteeName(sessionId) {
     try { return await whale.personaName(await whale.invitedPersona(sessionId)); }
     catch { return null; }
@@ -113,17 +114,17 @@ export async function apply(ctx) {
   }
   ctx.web.page(base + 'catalog', jsonRoute(async () => {
     const session = await ctx.sessions.current();
-    return { ...tables.catalog(session), inviteeName: await currentInviteeName(session), access: await accessStatus() };
+    return { ...tables.catalog(session), contextReceipts, inviteeName: await currentInviteeName(session), access: await accessStatus() };
   }));
   const gameApi = jsonRoute(async (req, url) => {
     const session = await ctx.sessions.current();
     if (req.method === 'GET') {
       if (url.searchParams.has('id')) {
         const match = await tables.replay(session, url.searchParams.get('id'));
-        return { match, renderer: tables.games.get(match.gameId)?.renderer ?? null };
+        return { match, contextReceipts, renderer: tables.games.get(match.gameId)?.renderer ?? null };
       }
       const capabilities = await accessStatus();
-      return { ...await tables.status(session), inviteeName: await currentInviteeName(session),
+      return { ...await tables.status(session), contextReceipts, inviteeName: await currentInviteeName(session),
         hearing: capabilities.hearing.available, access: capabilities };
     }
     if (req.method !== 'POST' || req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {

@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
-import { firstTable, isSummaryWrite } from './model-table.mjs';
+import { firstTable } from './model-table.mjs';
 
 export const contextMarkers = {
   priorConversation:'日常聊天夹具：昨天在码头捡到了贝壳。',
@@ -27,7 +27,7 @@ export function assertIsolatedRequest(request, allowedTools) {
   assert.deepEqual(actualTools, [...allowedTools].sort(), 'advertised tools are limited to this table task');
 }
 
-export async function checkSupportedInputMode({app,catalog,read,post,wait,session,oldId,game,seatName,reply}) {
+export async function checkSupportedInputMode({app,catalog,read,post,wait,session,oldId,game,seatName,reply,contextReceipts,priorReceipt}) {
   await post({op:'settings',contextMode:'summary'});
   await post({op:'settings',inputContextMode:'table'});
   await app.runtime.action('games','reload');
@@ -58,8 +58,8 @@ export async function checkSupportedInputMode({app,catalog,read,post,wait,sessio
 
     const seen = new Set();
     app.llm.chat = async request => {
-      if (isSummaryWrite(request)) return reply('已记下。');
       assertIsolatedRequest(request,['games_table_now']);
+      assert.ok(!JSON.stringify(request.messages).includes(priorReceipt),'an isolated table saw another table’s receipt');
       const table = firstTable(request);
       if (!table) return readTable();
       assert.ok(table.events.some(e => e.text === tableChat),'table-local public conversation missing');
@@ -99,7 +99,7 @@ export async function checkSupportedInputMode({app,catalog,read,post,wait,sessio
     app.llm.chat = async ({messages}) => { ordinary = JSON.stringify(messages); return reply('好。'); };
     await app.sessions.chat(session,'继续之前的日常话题。',() => {});
     for (const marker of Object.values(contextMarkers)) assert.ok(ordinary.includes(marker));
-    assert.ok(ordinary.includes(reflection));
+    assert.equal(ordinary.includes(reflection),contextReceipts);
     assert.ok(!ordinary.includes(tableChat) && !ordinary.includes(postgameChat));
   } finally { app.llm.chat = previousModel; }
 }

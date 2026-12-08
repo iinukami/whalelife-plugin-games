@@ -9,7 +9,7 @@ import { recentActionTexts, speechTurnData, tableContextUnavailable } from './wh
 import { matchRoles, newRoster, seatedView, seatingChoice, seatingSpec } from './seating.mjs';
 
 function publicMatch(match, replay = false) {
-  const { state, sessionId, seenChat, personaId, moves, legacyLocalControl, ...visible } = match;
+  const { state, sessionId, seenChat, personaId, moves, legacyLocalControl, contextReceiptVersion, ...visible } = match;
   visible.roles = matchRoles(match);
   visible.chat = { canSendAfterFinish: true };
   return replay ? { ...visible, moves } : visible;
@@ -96,7 +96,7 @@ export class Tables {
     this.access = access;
     this.games = new Map();
     this.jobs = new Map();
-    this.summaryReturns = new Map();
+    this.contextReturns = new Map();
     this.wakeAgain = new Map();
     this.errors = new Map();
     this.tail = Promise.resolve();
@@ -194,7 +194,8 @@ export class Tables {
       const match = { id: randomUUID(), sessionId, gameId, title: game.title, ...(personaId ? {personaId} : {}),
         ...(personaName ? { personaName } : {}),
         startedAt: new Date().toISOString(), state, view, roles, legacyLocalControl, version: 1, events: [], moves: [],
-        inputContextMode: inputMode, contextMode: effectiveMode, keepReflection, reflectionStatus: keepReflection ? 'pending' : 'off',
+        inputContextMode: inputMode, contextMode: effectiveMode, contextReceiptVersion: 1, keepReflection,
+        reflectionStatus: keepReflection ? 'pending' : 'off',
         seenChat: 0, finished: view.finished === true };
       if (match.finished) match.endedAt = match.startedAt;
       note(match, 'system', null, roles.length + ' 位玩家已入座');
@@ -264,36 +265,50 @@ export class Tables {
       if (!signal.aborted) await this.archive.save(current);
     });
   }
-  async persistSummary(match) {
-    if (!match.finished || match.contextMode !== 'summary' || !match.keepReflection || !matchRoles(match).includes('whale') ||
-        typeof match.reflection !== 'string' || !match.reflection.trim()) throw Error('这桌没有可带回的局后感想');
-    if (!this.writeSummary) throw Error('当前宿主无法将局后感想带回会话');
-    await this.writeSummary(settledRecord(match));
+  async persistContext(match) {
+    const summary = match.contextMode === 'summary';
+    if (summary && (typeof match.reflection !== 'string' || !match.reflection.trim())) {
+      throw Error('这桌没有可带回的局后感想');
+    }
+    const writer = summary ? this.writeSummary : this.writeFullContext;
+    const delivered = typeof writer === 'function' && await writer(settledRecord(match)) !== false;
     await this.serialize(async () => {
       const current = await this.archive.read(match.sessionId, match.id);
-      current.summaryInHistory = true;
+      if (delivered) {
+        delete current.contextReturnPending;
+        if (summary) current.summaryInHistory = true;
+      } else {
+        current.contextReturnPending = true;
+      }
       current.reflectionStatus = 'saved';
       await this.archive.save(current);
     });
+    return delivered;
   }
-  async returnSavedSummary(sessionId, id) {
-    // A previous version saved the episode but did not put it in conversation history.
-    // Reserve only this table; other tables and later messages stay usable during the write.
+  async returnSavedContext(sessionId, id, summaryOnly) {
     const { writing } = await this.serialize(async () => {
       const match = await this.archive.read(sessionId, id);
-      if (match.contextMode !== 'summary' || match.reflectionStatus !== 'saved') throw Error('只能补带已保存的局后感想');
-      if (match.summaryInHistory === true) return {};
-      let writing = this.summaryReturns.get(id);
+      const summary = match.contextMode === 'summary';
+      if (!match.finished || !match.keepReflection || !matchRoles(match).includes('whale') ||
+          match.reflectionStatus !== 'saved' || (!summary && (summaryOnly || match.contextMode !== 'full'))) {
+        throw Error('只能补带本桌已保存的局后感想或完整记录');
+      }
+      // Earlier full-mode saves already delivered every part. Old summary saves may have
+      // recorded only a retrievable experience, distinguished by summaryInHistory.
+      if (summary ? match.summaryInHistory === true : match.contextReturnPending !== true) return {};
+      let writing = this.contextReturns.get(id);
       if (!writing) {
-        writing = this.persistSummary(match).finally(() => this.summaryReturns.delete(id));
-        this.summaryReturns.set(id, writing);
+        writing = this.persistContext(match).finally(() => this.contextReturns.delete(id));
+        this.contextReturns.set(id, writing);
       }
       return { writing };
     });
-    await writing;
+    if (await writing === false) throw Error('记录已保存在本地，请更新 WhaleLife 主干后再带回会话');
   }
   async human(sessionId, command) {
-    if (command.op === 'returnSummary') return this.returnSavedSummary(sessionId, command.id);
+    if (command.op === 'returnContext' || command.op === 'returnSummary') {
+      return this.returnSavedContext(sessionId, command.id, command.op === 'returnSummary');
+    }
     const scope = await this.serialize(async () => {
       const match = await this.archive.read(sessionId, command.id);
       if (command.op === 'retry') {
@@ -365,28 +380,18 @@ export class Tables {
       const match = await this.archive.read(sessionId, id);
       const mode = nextTask(match);
       if (!mode || (scope === 'postgame' && mode !== 'postgame')) return;
-      if (mode !== 'bot' && mode !== 'remember') this.requireInputMode(match.inputContextMode);
-      if (mode === 'remember') {
-        await this.persistSummary(match);
-        continue;
-      }
-      if (mode === 'full') {
-        if (!this.writeFullContext) throw Error('宿主缺少完整游戏上下文写入接口');
-        if (match.reflectionStatus === 'pending') {
+      if (mode === 'remember' || mode === 'full') {
+        if (mode === 'full' && match.reflectionStatus === 'pending') {
           await this.serialize(async () => {
             const current = await this.archive.read(sessionId, id);
             current.reflectionStatus = 'writing';
             await this.archive.save(current);
           });
         }
-        await this.writeFullContext(settledRecord(match));
-        await this.serialize(async () => {
-          const current = await this.archive.read(sessionId, id);
-          current.reflectionStatus = 'saved';
-          await this.archive.save(current);
-        });
+        await this.persistContext(match);
         continue;
       }
+      if (mode !== 'bot') this.requireInputMode(match.inputContextMode);
       // A finished table remains available even if the game that created it was removed.
       const game = match.finished ? this.games.get(match.gameId) : this.game(match.gameId);
       let signal = game ? AbortSignal.any([this.signal, game.signal]) : this.signal;

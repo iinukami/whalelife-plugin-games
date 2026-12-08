@@ -231,7 +231,10 @@ async function send(command) {
   try {
     const result = await json(apiUrl, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(command)});
     if (!result.ok) throw new Error(result.error || '操作未完成');
-    if (command.op === 'returnSummary' && replayMatch?.id === command.id) replayMatch.summaryInHistory = true;
+    if (command.op === 'returnContext' && replayMatch?.id === command.id) {
+      delete replayMatch.contextReturnPending;
+      if (contextModeOf(replayMatch) === 'summary') replayMatch.summaryInHistory = true;
+    }
     return true;
   } catch (error) {
     notice(error.message);
@@ -258,7 +261,8 @@ function render() {
   const showTable = data.active && atThisEntry(data.active);
   const target = screen === 'history' ? 'history-panel' : showTable ? 'table' : 'lobby';
   showPanel(target);
-  const key = JSON.stringify([target,data,mutation,pendingSetting,replayMatch?.id,replayMatch?.version,replayMatch?.summaryInHistory]);
+  const key = JSON.stringify([target,data,mutation,pendingSetting,replayMatch?.id,replayMatch?.version,
+    replayMatch?.summaryInHistory,replayMatch?.contextReturnPending]);
   if (key === renderKey) return;
   renderKey = key;
   if (target === 'history-panel') {
@@ -279,6 +283,7 @@ function renderLobby() {
   $('lobby-title').textContent = childGame ? '游戏开桌' : '游戏大厅';
   $('context-mode').value = pendingSetting ?? contextModeOf(data.settings);
   $('context-mode').disabled = mutation;
+  $('receipt-help').hidden = data.contextReceipts === true;
   if (!games.length) {
     root.append(el('p','empty',childGame ? '这款游戏暂时未启用。请在插件管理中查看其状态。' : '还没有可用的游戏。请在插件管理中启用游戏子插件。'));
     return;
@@ -375,18 +380,19 @@ function showRetainedContext(root, match, busy) {
   const label = full ? '完整游戏上下文' : '局后总结';
   root.append(el('h3','',label));
   if (!full && match.reflection) root.append(el('p','reflection',match.reflection));
-  if (!full && match.reflectionStatus === 'saved' && !match.summaryInHistory) {
-    root.append(el('p','muted','旧版已将感想保存为可检索的经历。'));
-    if (match.reflection && match.roles?.includes('whale')) {
-      const restore = button('把感想带回开局会话','quiet',() => send({op:'returnSummary',id:match.id}));
+  if (match.reflectionStatus === 'saved' && (match.contextReturnPending || (!full && !match.summaryInHistory))) {
+    root.append(el('p','muted',data.contextReceipts === true ? label + '尚未带回主干会话。' :
+      label + '已存于本地。更新 WhaleLife 后，可在此带回主干会话。'));
+    if (data.contextReceipts === true && match.roles?.includes('whale') && (full || match.reflection)) {
+      const restore = button(full ? '带回完整对局' : '带回这局感想','quiet',() => send({op:'returnContext',id:match.id}));
       restore.disabled = mutation;
       root.append(restore);
     }
-  } else if (match.reflectionStatus === 'saved') root.append(el('p','muted','已带回开局时的会话。'));
-  else if (match.reflectionStatus === 'stopped') root.append(el('p','muted','已停止写入。此前写入的部分保留在会话中。'));
-  else if (busy) root.append(el('p','muted',full || match.reflection ? '正在写入会话…' : (tablePersonaName(match) || '') + '正在写总结…'));
+  } else if (match.reflectionStatus === 'saved') root.append(el('p','muted','已带回开局时的主干会话。'));
+  else if (match.reflectionStatus === 'stopped') root.append(el('p','muted','已停止写入。此前写入的部分保留在主干会话中。'));
+  else if (busy) root.append(el('p','muted',full || match.reflection ? '正在保存…' : (tablePersonaName(match) || '') + '正在写总结…'));
   else if (match.reflectionStatus === 'writing') root.append(el('p','muted','尚未写完，可在游戏桌重试。'));
-  else root.append(el('p','muted',label + '尚未写入会话。'));
+  else root.append(el('p','muted',label + '尚未写入主干会话。'));
 }
 
 function renderSettlement(match) {
@@ -400,7 +406,7 @@ function renderSettlement(match) {
   const games = data.games.filter(game => !childGame || game.id === childGame);
   if (games.length) {
     if (!childGame) {
-      const nextSetting = el('label','next-setting','下一局带回会话的内容');
+      const nextSetting = el('label','next-setting','下一局带回主干会话的内容');
       const select = $('context-mode').cloneNode(true);
       select.removeAttribute('id');
       select.value = pendingSetting ?? contextModeOf(data.settings);
@@ -739,8 +745,8 @@ async function showLinkedReplay() {
   const url = new URL(apiUrl);
   url.searchParams.set('id',linkedReplay);
   try {
-    const {match,renderer} = await json(url);
-    data = {games:[{id:match.gameId,renderer}]};
+    const {match,renderer,contextReceipts} = await json(url);
+    data = {games:[{id:match.gameId,renderer}],contextReceipts};
     replayMatch = match;
     render();
   } catch (error) {

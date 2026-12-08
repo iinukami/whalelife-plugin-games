@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { assertIsolatedRequest, contextMarkers } from './input-context.mjs';
-import { firstTable, isSummaryWrite } from './model-table.mjs';
+import { firstTable } from './model-table.mjs';
 
 const gameId = 'speech-turn';
 const title = '隔离航程发言夹具';
@@ -32,7 +32,7 @@ const adapter = {
   },
 };
 
-export async function checkSpeechTurn({app,post,read,wait,session,isolated,prepared,seatName,reply}) {
+export async function checkSpeechTurn({app,post,read,wait,session,isolated,prepared,seatName,reply,contextReceipts}) {
   const originalModel = app.llm.chat;
   const registration = new AbortController();
   try {
@@ -48,11 +48,10 @@ export async function checkSpeechTurn({app,post,read,wait,session,isolated,prepa
         const wire = JSON.stringify(request.messages);
         if (ordinary) {
           assert.ok(wire.includes(contextMarkers.priorConversation));
-          assert.equal(wire.includes(summary),scope === 'table');
+          assert.equal(wire.includes(summary),scope === 'table' && contextReceipts);
           for (const quote of [saying,chat[0][1],privateBoard]) assert.ok(!wire.includes(quote));
           return reply('日常回复。');
         }
-        if (isSummaryWrite(request)) return reply('已记下。');
         const last = request.messages.at(-1);
         if (last.role === 'user' && last.content.includes(speechInstruction)) {
           assert.equal(enabled,true);

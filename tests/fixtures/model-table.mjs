@@ -4,11 +4,33 @@
  */
 import assert from 'node:assert/strict';
 
-export function isSummaryWrite({messages,tools}) {
-  const last = messages.at(-1);
-  if (last.role !== 'user' || typeof last.content !== 'string' || !last.content.startsWith('【游戏平台 · 局后总结 · ')) return false;
-  assert.equal((tools ?? []).length, 0, 'transferring an approved reflection requires no tools');
-  return true;
+// Inspect the actual attributed JSON material in the model input, including
+// providers for which the host wraps history in one quoted message.
+export function receiptParts(messages) {
+  const parts = [];
+  for (const {content} of messages) {
+    if (typeof content !== 'string') continue;
+    for (const line of content.split('\n')) {
+      if (!line.startsWith('{') && !line.startsWith('[')) continue;
+      let value;
+      try { value = JSON.parse(line); } catch { continue; }
+      if (Array.isArray(value) && value.every(entry => entry?.role && typeof entry.content === 'string')) {
+        parts.push(...receiptParts(value));
+      } else if (value?.author && typeof value.text === 'string' && typeof value.group_id === 'string' &&
+          Number.isSafeInteger(value.part_index) && Number.isSafeInteger(value.part_count)) {
+        parts.push(value);
+      }
+    }
+  }
+  return parts;
+}
+
+export function checkExpectedContextReceipts(available) {
+  assert.equal(typeof available,'boolean');
+  const configured = process.env.WHALELIFE_EXPECT_CONTEXT_RECEIPTS;
+  if (configured === undefined) return;
+  assert.ok(['true','false'].includes(configured),'Set WHALELIFE_EXPECT_CONTEXT_RECEIPTS to true or false');
+  assert.equal(available,configured === 'true','unexpected host silent context receipt capability');
 }
 
 // Read only the newest input. A table quoted in ordinary history is not a current decision.

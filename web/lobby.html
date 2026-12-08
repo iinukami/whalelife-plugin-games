@@ -45,11 +45,12 @@
         <label><input type="radio" name="input-context-mode" value="table" id="input-context-table" disabled><span><strong>仅本桌</strong><small>沿用受邀 AI 的人格，参考游戏规则、本桌盘面和桌聊。</small><small id="input-context-reason" hidden></small></span></label>
       </fieldset>
       <p id="input-setting-status" class="setting-status" role="status"></p>
-      <fieldset class="context-setting" id="context-setting" disabled aria-describedby="context-help">
-        <legend>局后带回会话的内容</legend>
-        <p id="context-help">从下一局生效。选择受邀 AI 怎样把对局经历带回开局时的会话。</p>
-        <label><input type="radio" name="context-mode" value="summary" checked><span><strong>总结（推荐）</strong><small>把 AI 的感想和复盘位置直接带回开桌会话，方便接着聊。</small></span></label>
-        <label><input type="radio" name="context-mode" value="full"><span><strong>完整游戏上下文</strong><small>带回整局的公开盘面、行动和桌聊。长对局会分段写入，每段都会调用模型。</small></span></label>
+      <fieldset class="context-setting" id="context-setting" disabled aria-describedby="context-help context-receipt-help">
+        <legend>局后带回主干会话的内容</legend>
+        <p id="context-help">从下一局生效。内容存入开局时的 WhaleLife 会话，保存时无需 AI 回复。</p>
+        <p id="context-receipt-help" hidden>当前版本的 WhaleLife 只支持本地保存。更新后，可从历史对局把选定的内容带回主干会话。</p>
+        <label><input type="radio" name="context-mode" value="summary" checked><span><strong>总结（推荐）</strong><small>带回受邀 AI 自己写的感想，附上这局的复盘位置。</small></span></label>
+        <label><input type="radio" name="context-mode" value="full"><span><strong>完整游戏上下文</strong><small>按顺序带回每步公开行动、盘面变化、桌聊原文和结算结果。</small></span></label>
         <label><input type="radio" name="context-mode" value="off"><span><strong>仅保存在本地</strong><small>对局只留在历史记录里，供日后复盘。</small></span></label>
       </fieldset>
       <p id="setting-status" class="setting-status" role="status"></p>
