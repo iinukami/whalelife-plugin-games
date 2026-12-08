@@ -302,6 +302,138 @@ test('only an explicitly forced sole action without pending conversation can byp
   }
 });
 
+// A small public game with a single final move. Only its declaration supplies the result.
+async function speechTable(t, options = {}) {
+  const f = await fixture(t);
+  const scope = new AbortController();
+  t.after(() => scope.abort());
+  const calls = [], applied = [], hookViews = [];
+  const sole = [{id:'close',label:'收桌'}];
+  const rules = {
+    newGame: () => ({finished:false,secret:'private'}),
+    view: ({finished}) => ({finished, round:3, rounds:3, current:1,
+      players:[{name:'玩家'},{name:'鲸鲸'}], actions:finished ? [] : options.actions ?? sole}),
+    speechTurn: (view, {seat}) => {
+      hookViews.push({view,seat});
+      if (options.declaration) return options.declaration(view,seat);
+      return {action:'close', result:'平局'};
+    },
+    modelView: () => { calls.push('modelView'); return {}; },
+    act: (_state, action) => { applied.push(action); return {state:{finished:true},events:['对局结束']}; },
+    getFrame() {},
+  };
+  if (options.legacyGame) delete rules.speechTurn;
+  const capabilities = options.frame ? [{id:'visual',required:true}] : [];
+  if (options.frame) f.tables.access = {
+    checkRequired:async () => {}, turn:async (_game,_match,_session,signal) => ({signal,frameRequired:true}),
+  };
+  Object.assign(f.tables.whale,{
+    invitedPersona:() => options.unbound ? undefined : 'invited',
+    speechAvailable:options.support ?? true,
+    async speak(input) {
+      calls.push('speech');
+      assert.equal(input.personaId,'invited');
+      assert.equal(input.sessionId,'speech-session');
+      return {say:options.say ? await options.say(input) : '下回再来。',personaId:input.personaId};
+    },
+    async decide(input) {
+      calls.push(input.mode);
+      if (options.frame) assert.equal(input.frameRequired,true);
+      return input.mode === 'turn' ? {action:input.match.view.actions[0].id, say:'常规发言'} : {say:'赛后回复'};
+    },
+  });
+  f.tables.registerGame({id:'speech',title:'发言测试桌',capabilities},rules,scope.signal);
+  const session = 'speech-session';
+  const id = await f.tables.start(session,'speech','off',{inviteWhale:options.invited !== false});
+  const command = input => f.tables.human(session,{id,...input});
+  const run = async () => {
+    f.tables.kick(session,id);
+    while (f.tables.jobs.has(id)) await f.tables.jobs.get(id);
+    return f.archive.read(session,id);
+  };
+  return {f,id,session,calls,applied,hookViews,run,command};
+}
+
+test('only an invited, non-forced, unique move can use a declared speech turn', async t => {
+  const cases = [
+    {expected:['speech'], hooks:1},
+    {legacyGame:true, expected:['modelView','turn'], hooks:0},
+    {support:false, expected:['modelView','turn'], hooks:0},
+    {unbound:true, expected:['modelView','turn'], hooks:0},
+    {declaration:() => null, expected:['modelView','turn'], hooks:1},
+    {declaration:() => ({action:'other',result:'平局'}), expected:['modelView','turn'], hooks:1},
+    {declaration:() => {throw Error('optional hook failed');}, expected:['modelView','turn'], hooks:1},
+    {actions:[{id:'a'},{id:'b'}], expected:['modelView','turn'], hooks:0},
+    {actions:[{id:'close',forced:true}], expected:[], hooks:0},
+    {frame:true, expected:['modelView','turn'], hooks:0},
+    {invited:false, expected:[], hooks:0},
+  ];
+  for (const options of cases) {
+    const table = await speechTable(t,options);
+    const saved = await table.run();
+    assert.deepEqual(table.calls,options.expected);
+    assert.equal(table.hookViews.length,options.hooks);
+    if (options.hooks) {
+      assert.equal(table.hookViews[0].seat,1);
+      assert.ok(!('secret' in table.hookViews[0].view));
+    }
+    assert.equal(saved.version,options.invited === false ? 1 : 2);
+    if (options.invited !== false) assert.deepEqual(table.applied,[saved.moves.at(-1).actionId]);
+  }
+});
+
+test('failed speech pauses at the saved move and retry writes one line and one move', async t => {
+  let fail = true;
+  const table = await speechTable(t,{say:() => {
+    if (fail) throw Error('发言请求中断');
+    return '庆祝一下。';
+  }});
+  const paused = await table.run();
+  assert.equal(paused.version,1);
+  assert.equal(paused.finished,false);
+  assert.equal(paused.events.length,1);
+  assert.deepEqual(table.applied,[]);
+  assert.match((await table.f.tables.status(table.session)).error,/发言请求中断/);
+  fail = false;
+  await table.command({op:'retry'});
+  await table.f.tables.jobs.get(table.id);
+  const saved = await table.f.archive.read(table.session,table.id);
+  assert.deepEqual(table.calls,['speech','speech']);
+  assert.deepEqual(table.applied,['close']);
+  assert.deepEqual(saved.events.map(e => e.kind), ['system','chat','action']);
+  assert.equal(saved.events[1].text,'庆祝一下。');
+  assert.equal(saved.settlementSeq,saved.events[2].seq);
+  await table.command({op:'chat',text:'还想聊聊。'});
+  await table.f.tables.jobs.get(table.id);
+  assert.deepEqual(table.calls,['speech','speech','modelView','postgame']);
+  assert.equal(table.hookViews.length,2);
+});
+
+test('a new message while speech is queued replaces the stale line before settlement', async t => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  t.after(release.resolve);
+  let attempts = 0;
+  const table = await speechTable(t,{say:async ({data}) => {
+    if (++attempts === 1) {
+      entered.resolve();
+      await release.promise;
+      return '先前的草稿';
+    }
+    assert.deepEqual(data.最近桌聊.at(-1),['玩家','等下，平局也很好。']);
+    return '是啊，下次再一起。';
+  }});
+  const finished = table.run();
+  try {
+    await Promise.race([entered.promise, finished.then(() => assert.fail('missing pending speech'))]);
+    await table.command({op:'chat',text:'等下，平局也很好。'});
+  } finally { release.resolve(); }
+  const saved = await finished;
+  assert.deepEqual(table.calls,['speech','speech']);
+  assert.deepEqual(table.applied,['close']);
+  assert.deepEqual(saved.events.filter(e => e.kind === 'chat').map(e => [e.seat,e.text]),
+    [[0,'等下，平局也很好。'],[1,'是啊，下次再一起。']]);
+});
+
 // Two real decisions on one seat: first inspect an offer, then accept or decline its price.
 async function planningTable(t, options = {}) {
   const f = await fixture(t);
@@ -315,7 +447,7 @@ async function planningTable(t, options = {}) {
     view: ({stage}) => ({stage,players, round:stage === 1 && options.newRound ? 2 : 1,
       current:stage === 1 && options.newSeat ? 1 : 0, turnId:options.extraTurn && stage === 1 ? 'bonus' : 'initial',
       finished:stage === 2, price:4,
-      actions:(stage === 0 ? ['inspect','leave'] : stage === 1 ? ['buy','pass'] : []).map(id => ({id,label:id}))}),
+      actions:(stage === 0 ? ['inspect','leave'] : stage === 1 ? options.nextActions ?? ['buy','pass'] : []).map(id => ({id,label:id}))}),
     act: ({stage,secret}, action) => {
       if (stage === 1 && action === 'buy' && options.rejectBuy) throw Error('报价已被规则拒绝');
       return {state:{stage:stage + 1,secret},events:[action]};
@@ -350,7 +482,7 @@ async function planningTable(t, options = {}) {
       if (options.beforeDecision) await options.beforeDecision();
       return {action:'inspect',say:'看一下报价',plan};
     }
-    return {action:'pass'};
+    return {action:options.nextActions?.[0] ?? 'pass'};
   };
   const run = async () => {
     f.tables.kick('plan-session',id);
@@ -377,6 +509,23 @@ test('a model can conditionally choose exactly the next action, with two durable
   assert.equal(result.events.at(-1).automatic,'plan');
   assert.equal(result.events.filter(e=>e.kind === 'chat').length,1);
   assert.ok(result.finished);
+});
+
+test('a pending plan preserves a declared speaking opportunity and still applies to ordinary sole choices', async t => {
+  for (const [declared,supported] of [[true,true],[true,false],[false,true]]) {
+    const table = await planningTable(t,{nextActions:['buy']});
+    table.rules.speechTurn = view => declared && view.stage === 1 ? {action:'buy',result:'成交'} : null;
+    table.f.tables.whale.invitedPersona = () => 'invited';
+    table.f.tables.whale.speechAvailable = supported;
+    let speeches = 0;
+    table.f.tables.whale.speak = async () => { speeches++; return {say:'成交愉快。',personaId:'invited'}; };
+    const saved = await table.run();
+    assert.equal(saved.finished,true);
+    assert.deepEqual(saved.moves.slice(1).map(m => m.actionId),['inspect','buy']);
+    assert.equal(saved.moves.at(-1).automatic,declared ? undefined : 'plan');
+    assert.equal(speeches,declared && supported ? 1 : 0);
+    assert.equal(table.calls.length,declared && !supported ? 2 : 1);
+  }
 });
 
 test('a missing, inapplicable or rejected plan leaves the next decision with its owner', async t => {

@@ -1,4 +1,4 @@
-# 游戏平台接口 0.1.10
+# 游戏平台接口 0.1.11
 
 父插件 ID 为 `games`。子插件放在 `sub/<gameId>/`，在自己的 manifest 里声明 `depends: [games]`，拥有自己的启停生命周期。父插件通过宿主的公开服务接收子插件注册。
 
@@ -74,6 +74,7 @@ await ctx.get('games').registerGame({ id, title }, { newGame, view, act, bot }, 
 | view(state) | 当前玩家可见的棋盘、玩家、回合、骰子、排名和可用动作的 id 与 label |
 | modelView(publicView, {seat, mode, recentActionTexts})（可选） | 接收公开盘面的副本，返回可 JSON 序列化的精简盘面。`mode` 为 `turn`、`chat`、`postgame` 或 `reflection`。`recentActionTexts` 是本次事件窗口里所有行动的原文。子游戏可在显示字段与其中一条完全相同时省去重复文字。旧父插件没有这个字段，适配器应保留原文。 |
 | modelActions(publicView, {seat})（可选） | 在鲸鲸实际行动时将本席公开的合法变体关联到基础动作和一个可选参数。返回 `{parameter, variants:[{id,base,value,label}]}`，没有可合并的选项时返回 `null`。 |
+| speechTurn(publicView, {seat})（可选） | 本席结果已确定、只等待桌边发言时，返回 `{action, result}`。其他回合返回 `null`。 |
 | turnPlanSpec(publicView, {seat})（可选） | 给定鲸鲸行动前的公开局面，返回描述可选后续计划的 JSON 普通对象。当前无法提前判断时返回 `null`。与下一项配套注册。 |
 | resolveTurnPlan(beforePublicView, afterPublicView, {seat, action, plan})（可选） | 根据两份公开局面、已执行的动作 ID 和鲸鲸自定的条件，返回一个当下合法的后续动作 ID，或返回 `null` 让鲸鲸重新判断。 |
 | act(state, actionId) | 新的 state 和已经发生的 events 字符串列表。验证该状态确实允许此动作 |
@@ -104,6 +105,22 @@ await ctx.get('games').registerGame({ id, title }, { newGame, view, act, bot }, 
 模型回复 `{"action":"sail","actionOption":"water"}`，父插件按本轮映射取回 `trip-17`，复核原始合法 ID 后按常规流程提交。`say` 和 `plan` 可在同一回复给出。省略参数可单独出航，旧式回复 `{"action":"trip-17"}` 也可直接选择变体。未列出的组合会被拒绝，回放记录实际提交的 ID。模型调用 `games_table_now({fullView:true})` 可取得逐项列出的完整原始公开盘面。
 
 ## 鲸鲸如何读取桌面
+
+### 只需要发言的回合
+
+子游戏可在尚未结束的公开盘面返回唯一合法动作，并在 `speechTurn(view, {seat})` 中声明该 ID 和本席可见的简要结果。例如返回 `{action:'greet', result:{结局:'平局', 名次:[['船长',1],['鲸鲸',1]]}}`。结果接受非空文字、JSON 数组或普通对象。挂钩应只读公开盘面；父插件在核对待执行计划时也可能调用它。
+
+仅在行动席是受邀鲸鲸、人格已绑定、动作未标为 `forced` 且游戏无必需能力时使用专用发言。父插件在原会话调用 `enqueueTransient`，显式传受邀人格，使用 `context:{mode:'isolated', tools:[]}`。不论大厅的带入偏好是哪一档，这一次请求都采用宿主隔离上下文。受保护的 `task.data` 只有以下字段。
+
+| 字段 | 来源 |
+| --- | --- |
+| 游戏、本席、轮数 | 游戏名称、当前发言席的名字、公开盘面的回合数 |
+| 结果 | 子游戏在本次声明中给出的简要结果 |
+| 最近桌聊 | 从整桌记录筛出 `kind:'chat'` 后取最后六句，按原顺序写成 `[说话人, 原文]`。重名或缺名时用席位编号区分。尚无发言时为空数组。 |
+
+模型直接返回发言正文。父插件沿用桌聊长度限制（最多 2,000 个 Unicode 码点），复核版本与唯一动作，将发言和该动作放在同一次存档提交中。等待期间有玩家插话，会重新读取桌聊并生成发言。请求失败、空答或文字超长时，对局留在原步等待重试。含必需视觉、声明无效或缺少受保护排队与隔离能力时，按既有回合处理。局后续聊、普通决策与局后感想仍遵循各自原有的上下文设置。
+
+### 正常决定与读桌
 
 支持 `ctx.sessions.currentPersona()` 的宿主在开桌邀请时提供当前 Web 人格 ID。父插件将它保存到本桌，每次桌内任务显式传入 `persona`，由宿主选择该人格的模型与权限。已绑定存档沿用原席位。缺少绑定的旧存档在首次需要鲸鲸时查询并保存，之后即使本次决定失败、主人切换人格或重新打开桌面，重试仍使用原绑定。没有可信查询接口的旧宿主在有效的工具首读后确认身份。纯人类或内置机器人对局无需查询人格。
 

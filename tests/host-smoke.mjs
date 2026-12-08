@@ -15,6 +15,7 @@ import { assertIsolatedRequest, checkSupportedInputMode, contextMarkers } from '
 import { checkExpectedTaskData, firstTable } from './fixtures/model-table.mjs';
 import { checkDecisionWire } from './fixtures/decision-wire.mjs';
 import { checkCompactInput } from './fixtures/compact-input.mjs';
+import { checkSpeechTurn } from './fixtures/speech-turn.mjs';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
 const scratch = resolve(project, '.artifacts', 'tests');
@@ -719,5 +720,6 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     await checkGameAccess({app,origin,api,request,catalog,post,wait,session,read,cookie,oldId:first,prepared});
     await checkDecisionWire({app,post,read,wait,isolated,prepared,reply,firstTable,session,t});
     await checkCompactInput({app,post,read,wait,isolated,reply});
+    await checkSpeechTurn({app,post,read,wait,session,isolated,prepared,reply});
     if (!isolated) await checkUnavailableTableMode({app,root,request,api,catalog,read,post,wait});
 });

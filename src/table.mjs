@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { gameCapabilities, GameAccess } from './access.mjs';
 import { contextMode, inputContextMode } from './archive.mjs';
-import { recentActionTexts, tableContextUnavailable } from './whale.mjs';
+import { recentActionTexts, speechTurnData, tableContextUnavailable } from './whale.mjs';
 import { matchRoles, newRoster, seatedView, seatingChoice, seatingSpec } from './seating.mjs';
 
 function publicMatch(match, replay = false) {
@@ -46,6 +46,17 @@ async function readOptionalHook(read, signal) {
   try { return await Promise.race([read(), cancelled]); }
   catch { return undefined; }
   finally { signal.removeEventListener('abort', cancel); }
+}
+
+async function declaredSpeech(game, match, signal) {
+  const {view} = match;
+  if (typeof game.adapter.speechTurn !== 'function' || match.finished ||
+      view.actions.length !== 1 || view.actions[0].forced === true ||
+      matchRoles(match)[view.current] !== 'whale' || game.capabilities.some(item => item.required)) return null;
+  const hookSignal = AbortSignal.any([signal, AbortSignal.timeout(optionalInputTimeoutMs)]);
+  const declaration = await readOptionalHook(() => game.adapter.speechTurn(
+    structuredClone(view), {seat:view.current}), hookSignal);
+  return speechTurnData(match, declaration);
 }
 
 function sameTurnAfter(before, after) {
@@ -237,6 +248,8 @@ export class Tables {
       structuredClone(before.view), structuredClone(after.view), { seat, action: answer.action, plan: answer.plan }
     ), signal);
     if (signal.aborted || typeof action !== 'string' || !after.view.actions.some(option => option.id === action)) return;
+    // The next seat gets its own speaking opportunity, including on the ordinary-turn fallback.
+    if (await declaredSpeech(game, after, signal)) return;
     const planFromSeq = after.moves.at(-1).seq;
     await this.serialize(async () => {
       const current = await this.archive.read(before.sessionId, before.id);
@@ -350,11 +363,20 @@ export class Tables {
       const forced = mode === 'turn' && match.view.actions.length === 1 &&
         match.view.actions[0].forced === true && latestChat(match) <= match.seenChat &&
         !game.capabilities.some(item => item.required);
-      let answer, turnPlanSpec, modelActions;
+      let answer, turnPlanSpec, modelActions, personaId, speech;
+      if (!forced && mode !== 'bot') {
+        personaId = await this.bindArchivedPersona(match, signal);
+        if (mode === 'turn' && personaId && this.whale.speechAvailable === true) {
+          speech = await declaredSpeech(game, match, signal);
+          signal.throwIfAborted();
+        }
+      }
       if (forced) answer = { action: match.view.actions[0].id };
       else if (mode === 'bot') answer = { action: await game.adapter.bot(match.state) };
-      else {
-        const personaId = await this.bindArchivedPersona(match, signal);
+      else if (speech) {
+        const reply = await this.whale.speak({sessionId, personaId, data:speech, signal});
+        answer = {say:reply.say, personaId:reply.personaId, action:match.view.actions[0].id};
+      } else {
         const options = mode === 'turn' ? await this.access.turn(game, match, sessionId, signal) : { signal };
         signal = options.signal;
         const input = publicMatch(mode === 'reflection' ? settledRecord(match) : match);
@@ -388,6 +410,8 @@ export class Tables {
         if (current.finished && mode !== 'reflection' && mode !== 'postgame') return;
         if (mode !== 'chat' && match.version !== current.version) return;
         if (forced && latestChat(current) > current.seenChat) return;
+        if (speech && (latestChat(current) !== latestChat(match) ||
+            current.view.actions.length !== 1 || current.view.actions[0].id !== answer.action)) return;
         if (answer.personaId && !current.personaId) current.personaId = answer.personaId;
         if (mode === 'reflection') {
           if (!answer.reflection?.trim()) throw Error('还没有收到鲸鲸的感想');
