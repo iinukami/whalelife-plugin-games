@@ -231,13 +231,14 @@ async function send(command) {
   try {
     const result = await json(apiUrl, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(command)});
     if (!result.ok) throw new Error(result.error || '操作未完成');
+    if (command.op === 'returnSummary' && replayMatch?.id === command.id) replayMatch.summaryInHistory = true;
     return true;
   } catch (error) {
     notice(error.message);
     return false;
   } finally {
     mutation = false;
-    await refresh();
+    if (linkedReplay === null) await refresh();
     pendingSetting = null;
     render();
   }
@@ -257,7 +258,7 @@ function render() {
   const showTable = data.active && atThisEntry(data.active);
   const target = screen === 'history' ? 'history-panel' : showTable ? 'table' : 'lobby';
   showPanel(target);
-  const key = JSON.stringify([target,data,mutation,pendingSetting,replayMatch?.id,replayMatch?.version]);
+  const key = JSON.stringify([target,data,mutation,pendingSetting,replayMatch?.id,replayMatch?.version,replayMatch?.summaryInHistory]);
   if (key === renderKey) return;
   renderKey = key;
   if (target === 'history-panel') {
@@ -374,7 +375,14 @@ function showRetainedContext(root, match, busy) {
   const label = full ? '完整游戏上下文' : '局后总结';
   root.append(el('h3','',label));
   if (!full && match.reflection) root.append(el('p','reflection',match.reflection));
-  if (match.reflectionStatus === 'saved') root.append(el('p','muted','已带回开局时的会话。'));
+  if (!full && match.reflectionStatus === 'saved' && !match.summaryInHistory) {
+    root.append(el('p','muted','旧版已将感想保存为可检索的经历。'));
+    if (match.reflection && match.roles?.includes('whale')) {
+      const restore = button('把感想带回开局会话','quiet',() => send({op:'returnSummary',id:match.id}));
+      restore.disabled = mutation;
+      root.append(restore);
+    }
+  } else if (match.reflectionStatus === 'saved') root.append(el('p','muted','已带回开局时的会话。'));
   else if (match.reflectionStatus === 'stopped') root.append(el('p','muted','已停止写入。此前写入的部分保留在会话中。'));
   else if (busy) root.append(el('p','muted',full || match.reflection ? '正在写入会话…' : (tablePersonaName(match) || '') + '正在写总结…'));
   else if (match.reflectionStatus === 'writing') root.append(el('p','muted','尚未写完，可在游戏桌重试。'));
@@ -445,9 +453,8 @@ function renderTable(match) {
     const retry = button('重试','quiet',() => send({op:'retry',id:match.id}));
     retry.disabled = mutation || data.busy;
     actions.append(el('span','error',data.error),retry);
-    const mode = contextModeOf(match);
-    const partial = mode === 'full' && match.reflectionStatus === 'writing';
-    if (match.finished && mode !== 'off' && (match.reflectionStatus === 'pending' || partial)) {
+    const partial = match.reflectionStatus === 'writing';
+    if (match.finished && contextModeOf(match) !== 'off' && (match.reflectionStatus === 'pending' || partial)) {
       const skip = button(partial ? '停止继续写入' : '仅留本地，结束此局','quiet',() => send({op:'skipReflection',id:match.id}));
       skip.disabled = mutation || data.busy;
       actions.append(skip);

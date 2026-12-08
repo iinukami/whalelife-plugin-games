@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createFullContextWriter, fullContextMessages } from '../src/context.mjs';
+import { createFullContextWriter, createSummaryWriter, fullContextMessages, summaryMessages } from '../src/context.mjs';
 
 function finishedMatch() {
   const players = [{ role: 'human', name: '玩家' }, { role: 'whale', name: '鲸鲸' }];
@@ -107,4 +107,38 @@ test('完整写入只接受明确参局且选择完整模式的已结算对局�
     await assert.rejects(createFullContextWriter({})({ ...match, ...change }), /完整模式/);
   }
   await assert.rejects(createFullContextWriter({})(match), /宿主缺少/);
+});
+
+test('八千个非 BMP 字符的感想可完整回到会话，每段都指向同一局；失败重试不重发', async () => {
+  const match = {...finishedMatch(), contextMode:'summary', reflection:'🐟'.repeat(8000)};
+  match.view.round = 12;
+  const parts = summaryMessages(match);
+  assert.equal(parts.length, 2);
+  assert.ok(parts.every(text => text.isWellFormed() && text.length <= 16000 &&
+    text.includes('plugins/games/data/matches/fixture-match.json') &&
+    text.includes('games_replay({"id":"fixture-match","round":1})')));
+  assert.ok(parts[0].includes('终局回合：12') && parts[0].includes(match.endedAt));
+  assert.equal(parts.join('').match(/🐟/gu).length, 8000);
+  assert.ok(parts.every(text => !text.includes('留给你的棋子') && !text.includes('private-test-seed')));
+  const rows = [], episodes = new Map();
+  let fail = true;
+  const writer = createSummaryWriter({signal:new AbortController().signal,
+    sessions:{enqueue: async input => {
+      assert.equal(input.persona, match.personaId);
+      assert.equal(input.permission, 'off');
+      rows.push({type:'message', role:'user', channel:'plugin', origin:{plugin:'games'},
+        account:'games', session:input.sessionId, peer:input.sessionId, text:input.text});
+    }},
+    memory:{readSession:async () => rows, recordExperience:async (session, entry) => {
+      assert.equal(session, match.sessionId);
+      if (fail && episodes.size === 1) throw Error('暂时无法写入经历');
+      episodes.set(entry.event_id, entry.text);
+    }},
+  });
+  await assert.rejects(writer(match), /暂时/);
+  fail = false;
+  await writer(match);
+  await writer(match);
+  assert.deepEqual(rows.map(row => row.text), parts);
+  assert.equal([...episodes.values()].map(text => text.replace(/^（\d+\/\d+）/u,'')).join(''), match.reflection);
 });

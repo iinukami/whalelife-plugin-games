@@ -384,7 +384,7 @@ test('summary and full retries freeze the same ending before newly persisted pos
     const id = await f.tables.start(session, fixtureInfo.id, mode, {inviteWhale:true});
     await f.archive.save({...match, sessionId:session, id, contextMode:mode, reflectionStatus:'pending'});
     const remember = [];
-    f.tables.remember = async (_session, entry) => { remember.push(entry.text); };
+    f.tables.writeSummary = async record => { remember.push(record.reflection); };
     f.tables.writeFullContext = async record => { remember.push(fullContextMessages(record).join('\n')); };
     f.tables.whale.decide = async ({mode:task, match:input}) => {
       if (task === 'postgame') return {say:'另外回复'};
@@ -396,12 +396,98 @@ test('summary and full retries freeze the same ending before newly persisted pos
     await f.tables.jobs.get(id);
     const after = await f.tables.replay(session,id);
     assert.equal(after.reflectionStatus,'saved');
+    assert.equal(after.summaryInHistory,mode === 'summary' ? true : undefined);
     assert.equal(after.events.at(-1).text,'另外回复');
     assert.equal(after.events.at(-1).phase,'postgame');
     assert.equal(remember.length,1);
     assert.match(remember[0], /最终决定/);
     assert.doesNotMatch(remember[0], /晚于结算的提问|另外回复/);
   }
+});
+
+test('an old saved reflection is brought back once on request while a new table and old-table chat can proceed', async t => {
+  const f = await fixture(t);
+  const old = {...await f.read(),finished:true,keepReflection:true,contextMode:'summary',reflectionStatus:'saved',
+    reflection:'旧桌留下的原文。',settlementSeq:1,endedAt:new Date().toISOString()};
+  await f.archive.save(old);
+  const command = {op:'returnSummary',id:f.id};
+  const seen = [], entered = Promise.withResolvers(), release = Promise.withResolvers();
+  t.after(release.resolve);
+  f.tables.writeSummary = async match => {
+    seen.push([match.sessionId,match.id,match.reflection]);
+    entered.resolve();
+    await release.promise;
+  };
+  assert.equal((await f.tables.status('session-a')).error,undefined);
+  assert.equal((await f.tables.replay('session-a',f.id)).summaryInHistory,undefined);
+  assert.equal(seen.length,0,'reading an old table must not write to conversation history');
+  await assert.rejects(f.tables.human('other-session',command),/当前会话/);
+  const first = f.tables.human('session-a',command);
+  await Promise.race([entered.promise,first.then(() => assert.fail('writer did not start'))]);
+  const second = f.tables.human('session-a',command);
+  try {
+    const newId = await f.tables.start('session-a',fixtureInfo.id,'off');
+    assert.notEqual(newId,f.id);
+    await f.tables.human('session-a',{op:'chat',id:f.id,requestId:'old-table-chat',text:'原桌的新留言'});
+    await f.settle();
+  } finally { release.resolve(); }
+  await Promise.all([first,second]);
+  const restored = await f.read();
+  assert.equal(restored.reflectionStatus,'saved');
+  assert.equal(restored.summaryInHistory,true);
+  assert.equal(restored.events.at(-1).text,'原桌的新留言');
+  await f.tables.human('session-a',command);
+  assert.deepEqual(seen,[['session-a',f.id,old.reflection]]);
+  assert.ok(!f.replies.some(call => call.mode === 'reflection'));
+});
+
+test('an unsuccessful old-summary return can be retried; other retention modes and uninvited tables cannot use it', async t => {
+  const f = await fixture(t);
+  const old = {...await f.read(),finished:true,keepReflection:true,contextMode:'summary',reflectionStatus:'saved',
+    reflection:'只写这句话。',settlementSeq:1};
+  const command = {op:'returnSummary',id:f.id};
+  let writes = 0;
+  f.tables.writeSummary = async () => { if (++writes === 1) throw Error('写入暂时不可用'); };
+  for (const overrides of [{contextMode:'off'},{contextMode:'full'},{reflectionStatus:'pending'},
+      {roles:['human','bot']},{finished:false},{reflection:' '},{keepReflection:false}]) {
+    await f.archive.save({...old,...overrides});
+    await assert.rejects(f.tables.human('session-a',command),/感想/);
+  }
+  await f.archive.save(old);
+  assert.equal(writes,0);
+  await assert.rejects(f.tables.human('session-a',command),/写入暂时不可用/);
+  const failed = await f.read();
+  assert.equal(failed.summaryInHistory,undefined);
+  assert.equal(failed.reflectionStatus,'saved');
+  assert.equal((await f.tables.status('session-a')).error,undefined);
+  await f.tables.human('session-a',command);
+  assert.equal((await f.read()).summaryInHistory,true);
+  assert.equal(writes,2);
+});
+
+test('a failed new summary keeps the same reflection for retry and allows stopping an interrupted write', async t => {
+  const f = await fixture(t);
+  const match = {...await f.read(),finished:true,keepReflection:true,contextMode:'summary',reflectionStatus:'writing',
+    reflection:'已经生成的感想。',settlementSeq:1};
+  await f.archive.save(match);
+  const calls = [];
+  f.tables.writeSummary = async table => { calls.push(table.reflection); throw Error('历史暂不可写'); };
+  const retry = async () => { await f.tables.human('session-a',{op:'retry',id:f.id}); await f.settle(); };
+  await retry();
+  const failed = await f.tables.status('session-a');
+  assert.equal(failed.active.summaryInHistory,undefined);
+  assert.equal(failed.active.reflectionStatus,'writing');
+  assert.match(failed.error,/历史暂不可写/);
+  f.tables.writeSummary = async table => { calls.push(table.reflection); };
+  await retry();
+  assert.equal((await f.read()).summaryInHistory,true);
+  await f.archive.save(match);
+  await f.tables.human('session-a',{op:'skipReflection',id:f.id});
+  await f.settle();
+  assert.equal((await f.read()).reflectionStatus,'stopped');
+  await f.tables.start('session-a',fixtureInfo.id,'off');
+  assert.deepEqual(calls,[match.reflection,match.reflection]);
+  assert.equal(f.replies.length,0);
 });
 
 test('only an explicitly forced sole action without pending conversation can bypass the whale', async t => {

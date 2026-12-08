@@ -1,4 +1,4 @@
-# 游戏平台接口 0.1.12
+# 游戏平台接口 0.1.13
 
 父插件 ID 为 `games`。子插件放在 `sub/<gameId>/`，在自己的 manifest 里声明 `depends: [games]`，拥有自己的启停生命周期。父插件通过宿主的公开服务接收子插件注册。
 
@@ -59,6 +59,10 @@ await ctx.get('games').registerGame({ id, title }, { newGame, view, act, bot }, 
 大厅接口和游戏状态接口均返回 `inputContext.tableAvailable`。不可用时带有 `reason`。能力要求为 `ctx.sessions.isolatedContext === true`，并具备临时执行、临时工具接口。正式宿主 0.1.8 缺少该能力，选择仅本桌会返回错误。曾选仅本桌的存档在缺少此能力的宿主上仍可回看，使用 AI 的任务会暂停。纯本地开桌照常可用。
 
 ## 局后上下文
+
+自 0.1.13 起，总结模式把已生成的感想写进开桌会话的普通聊天历史，同时沿用原有的分段经历记录。每份会话总结标明游戏、当局编号、结算时间、终局回合，附上相对于 WhaleLife 目录的 `plugins/games/data/matches/<id>.json` 和 `games_replay({id, round})` 的具体用法。确认已写进历史与经历后，`summaryInHistory` 为 true。宿主按该会话的人格、历史和窗口策略提供上下文，QQ 等绑定同一会话的渠道同样可读。写回使用原受邀人格和关闭工具的会话队列，宿主会调用模型确认；超长感想按序分段。重试核对本插件在原会话已写入的分段，沿用原感想。
+
+旧桌 `contextMode === 'summary'`、`reflectionStatus === 'saved'` 且已有感想时，可通过 `POST /plugins/games/api` 发送 `{op:'returnSummary', id}` 补写这一桌。已完成的补写可安全重试。回看旧记录不会自动补写。
 
 大厅用 `POST /plugins/games/api` 发送 `{op:'settings', contextMode:'summary'}` 修改新局默认值。有效模式为 `summary`（总结，默认并推荐）、`full`（将整局公开记录写入原会话历史）和 `off`（仅存本地）。`start` 可用同名字段指定本局模式。两个操作均兼容旧布尔字段 `keepReflection`，true 对应总结，false 对应仅本地。每次请求只传其中一个字段。
 

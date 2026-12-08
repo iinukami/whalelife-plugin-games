@@ -8,7 +8,7 @@ import { Archive } from './archive.mjs';
 import { GameAccess } from './access.mjs';
 import { Tables } from './table.mjs';
 import { createWhale } from './whale.mjs';
-import { createFullContextWriter } from './context.mjs';
+import { createFullContextWriter, createSummaryWriter } from './context.mjs';
 
 const base = '/plugins/games/';
 async function body(req, limit) {
@@ -81,18 +81,7 @@ export async function apply(ctx) {
   }
   let vision;
   const access = new GameAccess(archive, () => vision, typeof ctx.tools?.registerMultimodal === 'function');
-  const tables = new Tables(archive, whale, async (session, entry) => {
-    // Each host episode accepts 500 Unicode code points. Stable part IDs make retries
-    // safe if the process stops between writes. The archive keeps one verbatim reflection.
-    const chars = Array.from(entry.text);
-    const parts = Math.ceil(chars.length / 480);
-    for (let i = 0; i < parts; i++) {
-      const content = chars.slice(i * 480, (i + 1) * 480).join('');
-      await ctx.memory.recordExperience(session, { ...entry,
-        event_id: entry.event_id + '-' + (i + 1),
-        text: (parts > 1 ? '（' + (i + 1) + '/' + parts + '）' : '') + content });
-    }
-  }, ctx.signal, access, createFullContextWriter(ctx));
+  const tables = new Tables(archive, whale, createSummaryWriter(ctx), ctx.signal, access, createFullContextWriter(ctx));
   ctx.provide('games', {
     registerGame: (info, adapter, signal) => tables.registerGame(info, adapter, signal),
     getTablePage(id) {

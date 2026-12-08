@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fixtureInfo } from './fixtures/table-adapter.mjs';
 import { checkSharedComposer } from './fixtures/shared-composer.mjs';
 import { assertIsolatedRequest, checkSupportedInputMode, contextMarkers } from './fixtures/input-context.mjs';
-import { checkExpectedTaskData, firstTable } from './fixtures/model-table.mjs';
+import { checkExpectedTaskData, firstTable, isSummaryWrite } from './fixtures/model-table.mjs';
 import { checkDecisionWire } from './fixtures/decision-wire.mjs';
 import { checkCompactInput } from './fixtures/compact-input.mjs';
 import { checkSpeechTurn } from './fixtures/speech-turn.mjs';
@@ -80,6 +80,7 @@ function fixtureModel() {
       afterGame = JSON.stringify(messages);
       return reply('收到。');
     }
+    if (isSummaryWrite(request)) return reply('已记下。');
     const actualPrompt = JSON.stringify(messages);
     for (const marker of [priorConversation, priorFact, priorLocalFact, basePersona]) {
       assert.ok(actualPrompt.includes(marker), 'full game input omitted a seeded host context marker');
@@ -670,6 +671,26 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     assert.equal(model.postgameReplies(),priorCalls);
     const summary = await play(true);
     await checkPostgame({...postgameApi, id:summary});
+    async function returnedSummaries() {
+      return (await app.memory.readSession(session)).filter(row => row.type === 'message' && row.role === 'user' &&
+        row.channel === 'plugin' && row.account === 'games' && row.origin?.plugin === 'games' &&
+        row.session === session && row.peer === session && row.text.startsWith('【游戏平台 · 局后总结 · '));
+    }
+    const transfers = await returnedSummaries();
+    assert.equal(transfers.length,1,'only the invited summary table wrote a reflection into ordinary history');
+    const [transfer] = transfers;
+    assert.ok(transfer.text.startsWith('【游戏平台 · 局后总结 · ' + summary));
+    assert.ok(transfer.text.includes(reflection));
+    assert.ok(transfer.text.includes('games_replay'));
+    for (const privateText of [playerChat,whaleChat,afterChat,afterReply]) assert.ok(!transfer.text.includes(privateText));
+    const replaySummary = (id,round) => app.tools.call('games_replay',{id:summary,round},{id,permission:'full'});
+    const rememberedRound = await replaySummary(session,1);
+    assert.equal(rememberedRound.result.id,summary);
+    assert.equal(rememberedRound.result.round,1);
+    assert.ok(rememberedRound.result.moves.length);
+    assert.ok(rememberedRound.result.moves.every(move => move.round === 1));
+    assert.ok((await replaySummary(session,100)).result.error);
+    assert.ok((await replaySummary('other-fixture',1)).result.error);
     assert.equal((await catalog()).settings.keepReflection, false);
     await app.runtime.events.drain();
     assert.deepEqual([...model.seen].sort(), ['chat', 'postgame', 'reflection', 'turn']);
@@ -683,6 +704,29 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     assert.ok(!saved.includes(playerChat));
     assert.ok(!saved.includes(whaleChat));
     assert.ok(!saved.includes(afterChat) && !saved.includes(afterReply));
+
+    // Recreate a completed pre-upgrade summary: its episode exists but ordinary history has no copy.
+    const matches = join(root,'plugins/games/data/matches');
+    const oldSummary = JSON.parse(await readFile(join(matches,summary + '.json'),'utf8'));
+    oldSummary.id = randomUUID();
+    oldSummary.startedAt = '2025-01-01T08:00:00.000Z';
+    oldSummary.endedAt = '2025-01-01T09:00:00.000Z';
+    oldSummary.reflection = '旧桌感想：还记得朋友一直陪我等船。';
+    delete oldSummary.summaryInHistory;
+    await app.memoryEngine.experience(session,'games',{event_id:'game-' + oldSummary.id + '-1',outcome:'succeeded',
+      text:oldSummary.reflection,occurred_at:oldSummary.endedAt,origin:{plugin:'games',platform:'游戏平台',action:'局后感想'}});
+    await app.runtime.action('games','stop');
+    await writeFile(join(matches,oldSummary.id + '.json'),JSON.stringify(oldSummary));
+    await app.runtime.action('games','start');
+    assert.equal((await returnedSummaries()).length,1);
+    const returnLegacy = () => post({op:'returnSummary',id:oldSummary.id});
+    await Promise.all([returnLegacy(),returnLegacy()]);
+    await returnLegacy();
+    assert.equal((await read('?id=' + oldSummary.id)).match.summaryInHistory,true);
+    const recovered = (await returnedSummaries()).filter(row => row.text.includes(oldSummary.id));
+    assert.equal(recovered.length,1);
+    assert.ok(recovered[0].text.includes(oldSummary.reflection));
+    assert.equal((await app.memoryEngine.state(session)).records.filter(row => row.text === oldSummary.reflection).length,1);
     // Use the installed parent HTTP routes. Observe the prompt sent by the host on an
     // unrelated ordinary chat, without invoking the replay tool or searching episodes.
     const startMarker = '桌聊首条-白云电台';
@@ -738,6 +782,7 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
     await app.sessions.chat(other, '接着聊今天的安排吧。', () => {});
     const otherContext = JSON.stringify(fullTexts.at(-1));
     assert.ok(!otherContext.includes(startMarker) && !otherContext.includes(endMarker));
+    assert.ok(!otherContext.includes(reflection));
     if (isolated) await checkSupportedInputMode({app,catalog,read,post,wait,session,oldId:first,game,seatName,reply});
     await checkGameAccess({app,origin,api,request,catalog,post,wait,session,read,cookie,oldId:first,prepared});
     await checkDecisionWire({app,post,read,wait,isolated,prepared,reply,firstTable,session,t});

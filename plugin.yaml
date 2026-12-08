@@ -1,6 +1,6 @@
 id: games
 name: 游戏平台
-version: 0.1.12
+version: 0.1.13
 apiVersion: "1.0.0"
 description: 和自己的 AI 同桌游戏、聊天、回看本地对局。
 depends: [web, tools, sessions, memory, personas]

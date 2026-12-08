@@ -4,6 +4,13 @@
  */
 import assert from 'node:assert/strict';
 
+export function isSummaryWrite({messages,tools}) {
+  const last = messages.at(-1);
+  if (last.role !== 'user' || typeof last.content !== 'string' || !last.content.startsWith('【游戏平台 · 局后总结 · ')) return false;
+  assert.equal((tools ?? []).length, 0, 'transferring an approved reflection requires no tools');
+  return true;
+}
+
 // Read only the newest input. A table quoted in ordinary history is not a current decision.
 export function firstTable({messages}) {
   const last = messages.at(-1);

@@ -11,6 +11,8 @@ import { createContext, runInContext } from 'node:vm';
 class Element extends EventTarget {
   elements = [];
   children = [];
+  dataset = {};
+  classList = { toggle() {} };
   value = '';
   contains() { return false; }
   replaceChildren(...children) { this.children = children; }
@@ -18,6 +20,8 @@ class Element extends EventTarget {
   setAttribute(key, value) { this[key] = value; }
   removeAttribute(key) { delete this[key]; }
   querySelectorAll() { return []; }
+  querySelector() { return null; }
+  add(option) { this.children.push(option); }
 }
 
 test('the lobby preserves table-only selection across capability changes and saves each preference separately', async () => {
@@ -114,4 +118,42 @@ test('the shared table invites the current persona and credits the saved seat af
   snapshot.active.view.players[1].name = '旧桌名字';
   await refresh();
   assert.match(textOf(nodes.get('settlement')), /旧桌名字正在写总结.*邀请阿蓝同桌/);
+});
+
+test('a linked historical table returns its own existing summary and can retry after an error', async () => {
+  const [html, script] = await Promise.all(['index.html','app.js'].map(file =>
+    readFile(new URL('../web/' + file, import.meta.url), 'utf8')));
+  const nodes = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map(([,id]) => [id, new Element()]));
+  const document = Object.assign(new EventTarget(), {hidden:true,documentElement:{dataset:{}},
+    getElementById:id => nodes.get(id),createElement:() => new Element()});
+  const table = {id:'old-game',gameId:'unloaded',title:'测试桌',contextMode:'summary',finished:true,
+    reflectionStatus:'saved',reflection:'留下的旧感想',roles:['human','whale'],events:[],moves:[],view:{players:[]}};
+  const requests = [];
+  let fail = true;
+  const fetch = async (url, options) => {
+    if (options.method !== 'POST') {
+      assert.equal(url.searchParams.get('id'),table.id);
+      return Response.json({match:table,renderer:null});
+    }
+    requests.push(JSON.parse(options.body));
+    if (fail) return Response.json({error:'写入失败，请重试'}, {status:400});
+    return Response.json({ok:true});
+  };
+  const context = createContext({document,window:new EventTarget(),navigator:{},location:new URL('http://localhost/?replay=old-game'),
+    URL,Option:class {},fetch,setTimeout(){},clearTimeout(){}});
+  runInContext(script,context);
+  const replay = nodes.get('replay'), restore = () => replay.children.find(item => item.textContent === '把感想带回开局会话');
+  await setImmediate();
+  assert.equal(requests.length,0);
+  assert.ok(restore());
+  restore().dispatchEvent(new Event('click'));
+  await setImmediate();
+  assert.match(nodes.get('notice').textContent,/写入失败/);
+  assert.ok(restore());
+  fail = false;
+  restore().dispatchEvent(new Event('click'));
+  await setImmediate();
+  assert.deepEqual(requests,[{op:'returnSummary',id:table.id},{op:'returnSummary',id:table.id}]);
+  assert.equal(restore(),undefined);
+  assert.ok(replay.children.some(item => item.textContent === '已带回开局时的会话。'));
 });

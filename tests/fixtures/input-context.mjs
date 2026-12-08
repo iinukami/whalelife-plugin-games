@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
-import { firstTable } from './model-table.mjs';
+import { firstTable, isSummaryWrite } from './model-table.mjs';
 
 export const contextMarkers = {
   priorConversation:'日常聊天夹具：昨天在码头捡到了贝壳。',
@@ -14,6 +14,7 @@ export const contextMarkers = {
 };
 const tableChat = '仅本桌专属标记：码头上亮起了青色灯笼。';
 const postgameChat = '仅本桌结算提问：还记得码头上亮起的灯吗？';
+const reflection = '今晚坐在桌边觉得很开心。';
 
 export function assertIsolatedRequest(request, allowedTools) {
   const {basePersona,priorConversation,priorFact,priorLocalFact} = contextMarkers;
@@ -57,6 +58,7 @@ export async function checkSupportedInputMode({app,catalog,read,post,wait,sessio
 
     const seen = new Set();
     app.llm.chat = async request => {
+      if (isSummaryWrite(request)) return reply('已记下。');
       assertIsolatedRequest(request,['games_table_now']);
       const table = firstTable(request);
       if (!table) return readTable();
@@ -66,7 +68,7 @@ export async function checkSupportedInputMode({app,catalog,read,post,wait,sessio
       if (table.mode === 'turn') return reply(JSON.stringify({action:table.view.actions[0].id}));
       if (table.mode === 'reflection') {
         assert.ok(!table.events.some(e => e.phase === 'postgame'));
-        return reply(JSON.stringify({reflection:'今晚坐在桌边觉得很开心。'}));
+        return reply(JSON.stringify({reflection}));
       }
       if (table.mode === 'chat') return reply(JSON.stringify({say:'我看到了！'}));
       assert.equal(table.mode,'postgame');
@@ -97,6 +99,7 @@ export async function checkSupportedInputMode({app,catalog,read,post,wait,sessio
     app.llm.chat = async ({messages}) => { ordinary = JSON.stringify(messages); return reply('好。'); };
     await app.sessions.chat(session,'继续之前的日常话题。',() => {});
     for (const marker of Object.values(contextMarkers)) assert.ok(ordinary.includes(marker));
+    assert.ok(ordinary.includes(reflection));
     assert.ok(!ordinary.includes(tableChat) && !ordinary.includes(postgameChat));
   } finally { app.llm.chat = previousModel; }
 }
