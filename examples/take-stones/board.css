@@ -1,0 +1,18 @@
+/*! Copyright (c) 2026 iinukami and contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
+ */
+.take-stones-pile {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .6rem;
+  min-height: 3rem;
+}
+
+.take-stones-pile > span {
+  width: 1.8rem;
+  height: 1.45rem;
+  border-radius: 60% 45% 50% 40%;
+  background: #547775;
+}

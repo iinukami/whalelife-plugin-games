@@ -1,0 +1,6 @@
+id: take-stones
+name: 拿石子
+version: 0.1.0
+apiVersion: "1.0.0"
+description: 两人轮流从一堆石子中拿走一颗或两颗，拿到最后一颗的人获胜。
+depends: [games, web]
