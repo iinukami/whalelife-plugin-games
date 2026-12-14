@@ -71,12 +71,25 @@ export class Archive {
   }
   index(match) {
     this.entries.set(match.id, { id: match.id, gameId: match.gameId, sessionId: match.sessionId,
-      title: match.title, startedAt: match.startedAt, finished: match.finished });
+      title: match.title, startedAt: match.startedAt, finished: match.finished,
+      round: match.view.round, version: match.version, suspended: Boolean(match.suspendedAt),
+      suspendedAt: match.suspendedAt, activation: match.activation ?? (Date.parse(match.startedAt) || 0) });
+  }
+  // Only opening or resuming a table changes which one is in front. Updating
+  // an older record (e.g. postgame chat) must not bring it back to the front.
+  async activate(match) {
+    let activation = Date.now();
+    for (const entry of this.entries.values()) {
+      if (entry.sessionId === match.sessionId) activation = Math.max(activation, entry.activation + 1);
+    }
+    match.activation = activation;
+    delete match.suspendedAt;
+    await this.save(match);
   }
   history(sessionId) {
     return [...this.entries.values()].filter(item => item.sessionId === sessionId)
-      .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
-      .map(({ sessionId: _, ...item }) => item);
+      .sort((a, b) => b.activation - a.activation)
+      .map(({ sessionId: _, activation, ...item }) => item);
   }
   async read(sessionId, id) {
     if (!id || this.entries.get(id)?.sessionId !== sessionId) throw Error('当前会话中找不到这盘游戏');

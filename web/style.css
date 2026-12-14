@@ -37,7 +37,9 @@ main { width:min(1250px,100%); margin:auto; padding:clamp(15px,3vw,38px) clamp(1
 .muted,.empty { color:var(--muted) }
 .empty { font-size:.9rem; padding:1rem 0; line-height:1.6 }
 .table-heading,.lobby-heading { margin-bottom:1.25rem }
-.table-heading { display:flex; align-items:end; justify-content:space-between; gap:1rem }
+.table-heading { display:flex; flex-wrap:wrap; align-items:end; justify-content:space-between; gap:1rem }
+.table-tools { display:flex; align-items:center; flex-wrap:wrap; gap:.65rem }
+.table-tools button { font-size:.85rem }
 .eyebrow { color:#547064; font-size:.71rem; font-weight:700; letter-spacing:.1em; margin-bottom:.4rem }
 .round-label { padding:.45rem .75rem; background:#e4e9d9; color:var(--deep); border-radius:99px; font-size:.84rem; font-weight:700; white-space:nowrap }
 .panel,.setting { border:1px solid var(--line); background:var(--paper); box-shadow:var(--shadow); border-radius:14px }
@@ -66,6 +68,11 @@ a.start:focus-visible { outline:3px solid #f6de91; outline-offset:3px }
 .seat-controls input[type=number] { width:4.5rem; padding:.35rem .5rem; font:inherit; color:var(--ink); background:var(--paper); border:1px solid var(--line); border-radius:6px }
 .table-start .occupied { margin:0 }
 #settlement .table-start { margin-top:1rem }
+.saved-tables { margin:1.4rem 0 }
+.saved-tables h3 { margin-bottom:.65rem }
+.saved-table { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.6rem; border-top:1px solid var(--line); padding:.75rem 0 }
+.saved-table small { display:block; margin-top:.22rem }
+.saved-table button { font-size:.88rem }
 .setting { display:flex; flex-wrap:wrap; align-items:center; gap:.8rem; padding:1rem 1.2rem; width:fit-content }
 input[type=checkbox] { width:1.12rem; height:1.12rem; accent-color:var(--harbor) }
 .setting strong,.setting small { display:block }
@@ -83,6 +90,11 @@ input[type=checkbox] { width:1.12rem; height:1.12rem; accent-color:var(--harbor)
 .action-panel { padding:clamp(12px,2vw,20px); margin-top:15px }
 .action-buttons { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
 .action-buttons:not(:empty) { margin-top:.8rem }.action-buttons .error { flex-basis:100% }
+.action-buttons [aria-expanded=true] { background:#e3e9db; color:var(--deep); border-color:var(--harbor) }
+.action-form { display:flex; align-items:end; flex-wrap:wrap; gap:.6rem; flex-basis:100%; margin-top:.3rem }
+.action-form label { flex:1 1 16rem; min-width:0; font-size:.88rem }
+.action-form textarea { display:block; margin-top:.4rem; font-size:1rem }
+.action-detail { display:block; white-space:pre-wrap; margin-top:.15rem; color:var(--ink) }
 .chat { display:flex; flex-direction:column; position:sticky; top:10px; height:clamp(380px,72vh,690px); overflow:hidden }
 .chat>.panel-head { padding:1rem; border-bottom:1px solid var(--line) }
 .chat-stream,.timeline { min-height:0; overflow:auto; overflow-wrap:anywhere; scrollbar-color:#bfcab5 transparent }

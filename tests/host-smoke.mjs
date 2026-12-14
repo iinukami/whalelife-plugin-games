@@ -584,7 +584,7 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
           const framePath = await openTab(owner, path, entry);
           if (entry === 'lobby') {
             const menu = await catalog();
-            assert.deepEqual(menu.active, { id: board.id, gameId: board.gameId, finished: false });
+            assert.deepEqual(menu.active, { id: board.id, gameId: board.gameId, finished: false, version: board.version });
             assert.equal(menu.history.filter(match => match.id === board.id).length, 1);
             continue;
           }
@@ -607,7 +607,7 @@ test('isolated WhaleLife host plays solo, with bots or with an invited whale, an
       }
       const done = await wait(s => s.active.finished && !s.busy && (!keepReflection || s.active.reflection));
       const menu = await catalog();
-      assert.deepEqual(menu.active, { id: board.id, gameId: board.gameId, finished: true });
+      assert.deepEqual(menu.active, { id: board.id, gameId: board.gameId, finished: true, version: done.active.version });
       assert.ok(menu.history.some(item => item.id === board.id && item.finished));
       assert.ok(!JSON.stringify(menu).includes(playerChat) && !JSON.stringify(menu).includes(whaleChat),
         'the catalog contains only history summaries');

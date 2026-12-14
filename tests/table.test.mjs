@@ -44,6 +44,172 @@ async function fixture(t, writeFullContext) {
   return { archive, tables, replies, id, read, settle, setFail: v => { fail = v; } };
 }
 
+test('payload stays separate from the exact action ID, survives replay and occurs once in full context', async t => {
+  const { tables, archive } = await fixture(t);
+  const calls = [];
+  const actions = [
+    { id: 'look', label: '观察', payload: { type: 'text', required: true } },
+    { id: 'look#2', label: '普通动作' },
+    { id: 'begin', label: '开场', payload: { type: 'json' } },
+  ];
+  tables.registerGame({ ...fixtureInfo, id: 'input' }, {
+    ...adapter,
+    view(state) {
+      const view = adapter.view(state);
+      return { ...view, actions: view.finished ? [] : actions };
+    },
+    act(state, id, payload) {
+      calls.push([id, structuredClone(payload)]);
+      if (id === 'begin') payload.nested[0] = 'adapter edit';
+      return adapter.act(state, 'advance');
+    },
+  }, tables.signal);
+  const id = await tables.start('input-test', 'input');
+  const act = (action, payload, version = 1) => tables.human('input-test', { op: 'action', id, version, action, payload });
+  for (const [action, payload] of [
+    ['look#hello'], ['look'], ['look', '  '], ['look', {}], ['look', '鲸'.repeat(2001)],
+    ['look#2', 'hello'], ['begin', []], ['begin', null], ['begin', { x: 'a'.repeat(2000) }],
+  ]) await assert.rejects(act(action, payload));
+  assert.equal(calls.length, 0);
+  const text = '看看 #2 ' + '🐳'.repeat(1994);
+  const input = { startRoom: '灯塔', nested: ['北面', 2] };
+  await act('look', text);
+  await assert.rejects(act('begin', input), /更新/);
+  await act('begin', input, 2);
+  await tables.jobs.get(id);
+  assert.deepEqual(calls, [['look', text], ['begin', input]]);
+  const match = await archive.read('input-test', id);
+  assert.ok(match.finished);
+  assert.deepEqual(match.moves.slice(1).map(m => [m.actionId, m.payload]), calls);
+  const replay = await tables.replay('input-test', id);
+  assert.deepEqual(replay.events.slice(1).map(event => event.payload), [text, input]);
+  assert.equal(fullContextText(match).split('灯塔').length, 2);
+  assert.equal(fullContextText(match).split(text).length, 2);
+});
+
+test('multiple suspended tables survive restart and can only be resumed by their session, one at a time', async t => {
+  const { tables, archive } = await fixture(t);
+  const session = 'saved';
+  const first = await tables.start(session, fixtureInfo.id);
+  await tables.human(session, { op:'action', id:first, version:1, action:'advance' });
+  await tables.jobs.get(first);
+  const before = await archive.read(session, first);
+  delete before.activation; // Old saves identify the current table by their opening time.
+  await archive.save(before);
+  await assert.rejects(tables.human(session, { op:'suspend', id:first, version:1 }), /更新/);
+  await tables.human(session, { op:'suspend', id:first, version:2 });
+  assert.equal((await tables.status(session)).active, null);
+  for (const op of ['chat', 'retry', 'action']) {
+    await assert.rejects(tables.human(session, { op, id:first, version:3, text:'暂停中', action:'advance' }), /搁置/);
+  }
+  const second = await tables.start(session, fixtureInfo.id);
+  const resumeFirst = { op:'resume', id:first, version:3 };
+  await assert.rejects(tables.human(session, resumeFirst), /先完成/);
+  await tables.human(session, { op:'suspend', id:second, version:1 });
+  const reopened = new Archive(archive.path);
+  await reopened.open();
+  const restored = new Tables(reopened, tables.whale, undefined, tables.signal);
+  const menu = restored.catalog(session);
+  assert.equal(menu.active, null);
+  assert.deepEqual(menu.history.map(item => [item.id, item.suspended, item.version]), [[second,true,2],[first,true,3]]);
+  await assert.rejects(restored.human('other', resumeFirst), /当前会话/);
+  await assert.rejects(restored.human(session, resumeFirst), /未启用/);
+  restored.registerGame(fixtureInfo, adapter, tables.signal);
+  const results = await Promise.allSettled([restored.human(session, resumeFirst),
+    restored.human(session, { op:'resume', id:second, version:2 })]);
+  assert.deepEqual(results.map(result => result.status), ['fulfilled','rejected']);
+  await restored.jobs.get(first);
+  const current = await reopened.read(session, first);
+  for (const field of ['state','view','roles','moves','events','startedAt','contextMode']) assert.deepEqual(current[field], before[field]);
+  assert.equal(restored.catalog(session).active.id, first);
+  assert.equal(current.version, 4);
+  await assert.rejects(restored.human(session, { op:'action', id:first, action:'advance', version:2 }), /更新/);
+  await restored.human(session, { op:'action', id:first, action:'advance', version:4 });
+  await restored.jobs.get(first);
+  await assert.rejects(restored.human(session, { op:'suspend', id:first, version:5 }), /结算/);
+  await restored.human(session, { op:'resume', id:second, version:2 });
+  await restored.jobs.get(second);
+  assert.equal((await restored.status(session)).active.id, second);
+  assert.equal((await reopened.read(session, second)).moves.length, 1);
+});
+
+test('a forced label cannot bypass user input, and planned and bot moves validate their own payloads', async t => {
+  const { tables } = await fixture(t);
+  const players = ['whale','bot','human'].map(role => ({role, name:role}));
+  const actions = [
+    {id:'look', label:'观察', forced:true, payload:{type:'text', required:true}},
+    {id:'step', label:'移动', payload:{type:'json', required:true}},
+    {id:'reply', label:'应答', payload:{type:'text', required:true}},
+  ];
+  const received = [];
+  tables.registerGame({id:'choices',title:'多席参数测试'}, {
+    newGame: () => 0,
+    view: step => ({players, current:step === 2 ? 1 : 0, round:1, rounds:1, finished:step === 3,
+      actions:step < 3 ? [actions[step]] : []}),
+    act(step, action, payload) {
+      received.push([action, payload]);
+      return {state:step + 1, events:[]};
+    },
+    turnPlanSpec: () => ({room:'可达的房间'}),
+    resolveTurnPlan(_before, _after, first) {
+      assert.equal(first.payload,'检查门牌');
+      return {action:'step', payload:{room:first.plan.room}};
+    },
+    bot: () => ({action:'reply', payload:'门开了'}),
+  }, tables.signal);
+  tables.whale.decide = async () => ({action:'look', payload:'检查门牌', plan:{room:'一楼'}});
+  const id = await tables.start('choices', 'choices', 'off', {inviteWhale:true});
+  tables.kick('choices', id);
+  await tables.jobs.get(id);
+  const result = await tables.replay('choices', id);
+  assert.deepEqual(received, [['look','检查门牌'],['step',{room:'一楼'}],['reply','门开了']]);
+  assert.equal(result.moves[2].automatic, 'plan');
+  assert.deepEqual(result.moves.slice(1).map(move => [move.actionId, move.payload]), received);
+});
+
+test('suspension cancels an AI turn, discards its late reply and only settles the resumed table once', async t => {
+  const { tables, archive } = await fixture(t);
+  const session = 'held-turn';
+  const started = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  const writes = [];
+  let turns = 0;
+  tables.whale.invitedPersona = async () => 'original';
+  tables.whale.decide = async input => {
+    if (input.mode === 'reflection') return { reflection:'结算感想' };
+    if (++turns === 1) {
+      started.resolve(input.signal);
+      return pending.promise;
+    }
+    return { action:'advance', say:'恢复后的答复' };
+  };
+  tables.writeSummary = async match => { writes.push(match.id); };
+  const id = await tables.start(session, fixtureInfo.id, 'summary', {inviteWhale:true,botCount:0});
+  await tables.human(session, { op:'action', id, version:1, action:'advance' });
+  const original = tables.jobs.get(id);
+  const signal = await started.promise;
+  await tables.human(session, { op:'suspend', id, version:2 });
+  assert.ok(signal.aborted);
+  const paused = await archive.read(session, id);
+  assert.equal(paused.finished, false);
+  assert.equal(paused.endedAt, undefined);
+  assert.equal(paused.moves.length, 2);
+  assert.equal(writes.length, 0);
+  tables.whale.invitedPersona = async () => 'another';
+  await tables.human(session, { op:'resume', id, version:3 });
+  pending.resolve({ action:'advance', say:'迟到的答复' });
+  await original;
+  await tables.jobs.get(id);
+  const active = await archive.read(session, id);
+  assert.equal(active.personaId, 'original');
+  assert.equal(active.moves.length, 3);
+  assert.deepEqual(active.events.filter(e => e.kind === 'chat').map(e => e.text), ['恢复后的答复']);
+  assert.equal(writes.length, 0);
+  await tables.human(session, { op:'action', id, version:active.version, action:'advance' });
+  await tables.jobs.get(id);
+  assert.deepEqual(writes, [id]);
+});
+
 test('persona names come from the exact host ID even when names coincide', async () => {
   const personas = [{id:'first', name:'白露'}, {id:'First', name:'另一个名字'}, {id:'third', name:'白露'}];
   const whale = createWhale({
@@ -542,6 +708,7 @@ test('only an explicitly forced sole action without pending conversation can byp
   t.after(() => lifetime.abort());
   const cases = [
     {name:'forced', actions:[{id:'a', forced:true}], expectedCalls:0},
+    {name:'old-metadata', actions:[{id:'a', forced:true, payload:{required:true, legacy:1}}], expectedCalls:0},
     {name:'normal', actions:[{id:'a'}], expectedCalls:1},
     {name:'choice', actions:[{id:'a', forced:true}, {id:'b'}], expectedCalls:1},
     {name:'with-chat', actions:[{id:'a', forced:true}], text:'刚刚收到的真人问题', expectedCalls:1},

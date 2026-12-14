@@ -45,6 +45,8 @@
 
 拿石子是明牌游戏，两个席位看到同一份公开盘面。开发包含暗牌或随机种子的玩法时，把私有资料留在 `state`，只让允许公开的内容进入 `view`、动作描述和事件文字。这些字段也会交给游戏桌、受邀伙伴及复盘。可选的 `modelView` 接收的是公开盘面副本，可用它精简模型读到的内容。[规则与显示接口](CONTRACT.md#游戏页面与规则适配器)
 
+从游戏平台 0.1.15 起，需要玩家描述具体做法时，可在该动作上声明 `payload: {type:'text', required:true}`。共享桌会提供输入框，玩家和伙伴通过同一个 `act(state, actionId, payload)` 提交。自绘界面也能用 JSON 对象传递开场参数。平台支持同一款游戏同时保留多局进度，把每局续玩所需的信息放在该局的 `state` 里。[行动参数示例](CONTRACT.md#行动参数) · [搁置与恢复](CONTRACT.md#搁置与恢复)
+
 ## 注册大厅和游戏桌
 
 宿主调用子插件的 `apply(ctx)`。从 `ctx.get('games')` 获取公开服务，先 `await games.registerGame(info, adapter, ctx.signal)`。注册里的 `seating: {inviteWhale: {default: false}}` 声明开桌时可以邀请，停用子插件时 `ctx.signal` 会让平台撤下该注册。

@@ -6,7 +6,7 @@ const byId = id => document.getElementById(id);
 const navLinks = [...document.querySelectorAll('nav a')];
 const dateFormat = new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric', month: '2-digit', day: '2-digit',
-  hour: '2-digit', minute: '2-digit', hour12: false,
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
 });
 const contextSetting = byId('context-setting');
 const inputContextSetting = byId('input-context-setting');
@@ -43,15 +43,23 @@ function row(title, subtitle, label, href, openHost = false) {
   if (openHost) link.target = '_top';
   link.textContent = label;
   link.setAttribute('aria-label', label + ' · ' + title);
-  li.append(copy, link);
+  const actions = document.createElement('div');
+  actions.className = 'row-actions';
+  actions.append(link);
+  li.append(copy, actions);
   return li;
 }
 
 function updateRows(list, rows) {
-  const focused = list.contains(document.activeElement) ? document.activeElement.href : null;
+  const focused = list.contains(document.activeElement) ? document.activeElement : null;
   list.replaceChildren(...rows);
-  if (focused) [...list.querySelectorAll('a')].find(link => link.href === focused)?.focus({preventScroll: true});
+  if (!focused) return;
+  const replacement = focused.href ? [...list.querySelectorAll('a')].find(link => link.href === focused.href)
+    : [...list.querySelectorAll('button')].find(button => button.dataset.key === focused.dataset.key);
+  replacement?.focus({preventScroll: true});
 }
+
+const gameHref = id => '/#plugin:' + encodeURIComponent('games/' + id);
 
 function linkTo(text, href, host = false) {
   const link = document.createElement('a');
@@ -108,7 +116,7 @@ function renderLibrary() {
   const rows = games.map(game => {
     let label = '进入游戏';
     if (catalog.active?.gameId === game.id) label = catalog.active.finished ? '查看结算' : '继续对局';
-    const item = row(game.title, game.category, label, '/#plugin:' + encodeURIComponent('games/' + game.id), true);
+    const item = row(game.title, game.category, label, gameHref(game.id), true);
     const declared = catalog.access?.games.find(entry => entry.id === game.id)?.capabilities ?? [];
     const needed = declared.filter(cap => !cap.inactive && needsAccess(cap));
     if (needed.length) {
@@ -123,6 +131,12 @@ function renderLibrary() {
     return item;
   });
   updateRows(byId('games'), rows);
+  const saves = catalog.history.filter(match => !match.finished).sort((a, b) => {
+    if (Boolean(a.suspended) !== Boolean(b.suspended)) return a.suspended ? 1 : -1;
+    return (b.suspendedAt || b.startedAt).localeCompare(a.suspendedAt || a.startedAt);
+  });
+  byId('saves').hidden = !saves.length;
+  updateRows(byId('unfinished'), saves.map(matchRow));
   const hearing = catalog.access?.hearing;
   const hint = byId('hearing-hint');
   hint.hidden = !games.length || !hearing || hearing.available;
@@ -173,7 +187,7 @@ function renderPermissions() {
         action.dataset.key = game.id + '/' + capability.id;
         action.textContent = capability.granted ? '撤销' : '允许';
         action.setAttribute('aria-label', action.textContent + '《' + game.title + '》' + capability.label);
-        action.addEventListener('click', () => savePreference(
+        action.addEventListener('click', () => saveCommand(
           {op: 'permission', gameId: game.id, capability: capability.id, allowed: !capability.granted},
           byId('access-status'), () => {
             capability.granted = !capability.granted;
@@ -195,16 +209,47 @@ function dateText(value) {
   return Number.isFinite(date.getTime()) ? dateFormat.format(date).replaceAll('/', '-') : '';
 }
 
+function matchSummary(match) {
+  const state = match.finished ? '已结算' : match.suspended ? '已搁置' : '进行中';
+  const round = Number.isInteger(match.round) ? '第 ' + match.round + ' 回合' : '';
+  return [state, round, dateText(match.startedAt)].filter(Boolean).join(' · ');
+}
+
+function matchRow(match) {
+  const summary = matchSummary(match);
+  const item = row(match.title, summary, '查看记录', '/plugins/games/table?replay=' + encodeURIComponent(match.id));
+  if (match.finished) return item;
+  const enabled = catalog.games.some(game => game.id === match.gameId);
+  const occupied = catalog.active && !catalog.active.finished;
+  if (!enabled || (match.suspended && occupied)) {
+    const reason = document.createElement('small');
+    reason.textContent = !enabled ? '请先在插件管理中启用这款游戏，再继续对局。' : '请先搁置或完成当前对局。';
+    item.firstElementChild.append(reason);
+    if (match.suspended) return item;
+  }
+  const op = match.suspended ? 'resume' : 'suspend';
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.dataset.key = op + '/' + match.id;
+  button.textContent = match.suspended ? '恢复对局' : '搁置本局';
+  button.setAttribute('aria-label', [button.textContent, match.title, summary].join(' · '));
+  button.addEventListener('click', () => saveCommand(
+    {op, id:match.id, version:match.version}, byId('match-status'), () => {
+      if (match.suspended) {
+        window.top.location.href = gameHref(match.gameId);
+        return '已恢复《' + match.title + '》。';
+      }
+      return '已搁置《' + match.title + '》，可以开新局或恢复其他对局。';
+    }));
+  item.lastElementChild.append(button);
+  return item;
+}
+
 function renderHistory() {
   if (!catalog) return;
   const query = byId('history-filter').value.trim().toLowerCase();
-  const rows = [];
-  for (const match of catalog.history) {
-    const date = dateText(match.startedAt);
-    if (!(match.title + ' ' + date).toLowerCase().includes(query)) continue;
-    const summary = [date, match.finished ? '已结算' : '进行中'].filter(Boolean).join(' · ');
-    rows.push(row(match.title, summary, '查看记录', '/plugins/games/table?replay=' + encodeURIComponent(match.id)));
-  }
+  const rows = catalog.history.filter(match => !query || (match.title + ' ' + matchSummary(match)).toLowerCase().includes(query))
+    .map(matchRow);
   updateRows(byId('matches'), rows);
   byId('no-matches').hidden = rows.length > 0;
   byId('no-matches').textContent = query ? '没有找到匹配的对局。' : '当前会话还没有对局记录。';
@@ -257,13 +302,13 @@ async function refresh() {
   }
 }
 
-async function savePreference(command, status, onSaved) {
+async function saveCommand(command, status, onSaved) {
   if (saving || !catalog) return;
   saving = true;
   generation++;
   contextSetting.disabled = true;
   inputContextSetting.disabled = true;
-  const actions = byId('game-access').querySelectorAll('button');
+  const actions = document.querySelectorAll('.entries button');
   actions.forEach(action => { action.setAttribute('aria-disabled', 'true'); });
   status.textContent = '正在保存…';
   try {
@@ -271,7 +316,12 @@ async function savePreference(command, status, onSaved) {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(command),
     });
-    if (!response.ok || !(await response.json()).ok) throw Error();
+    const result = await response.json();
+    if (!response.ok || !result.ok) {
+      showContextSettings(catalog);
+      status.textContent = result.error || '未能确认保存结果，请重试。';
+      return;
+    }
     status.textContent = onSaved();
   } catch {
     showContextSettings(catalog);
@@ -288,7 +338,7 @@ async function savePreference(command, status, onSaved) {
 
 contextSetting.addEventListener('change', event => {
   const contextMode = event.target.value;
-  void savePreference({op: 'settings', contextMode}, byId('setting-status'), () => {
+  void saveCommand({op: 'settings', contextMode}, byId('setting-status'), () => {
     catalog.settings.contextMode = contextMode;
     return '已保存，从下一局生效。';
   });
@@ -296,7 +346,7 @@ contextSetting.addEventListener('change', event => {
 
 inputContextSetting.addEventListener('change', event => {
   const inputContextMode = event.target.value;
-  void savePreference({op: 'settings', inputContextMode}, byId('input-setting-status'), () => {
+  void saveCommand({op: 'settings', inputContextMode}, byId('input-setting-status'), () => {
     catalog.settings.inputContextMode = inputContextMode;
     return '已保存，从下一局生效。';
   });

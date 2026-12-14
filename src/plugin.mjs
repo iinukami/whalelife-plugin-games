@@ -157,7 +157,8 @@ export async function apply(ctx) {
   ctx.web.api(base + 'hearing', jsonRoute(async (req, url, context) => {
     if (req.method !== 'POST') throw Error('录音转写需要 POST');
     const session = await ctx.sessions.current();
-    await archive.read(session, url.searchParams.get('id'));
+    const match = await archive.read(session, url.searchParams.get('id'));
+    if (match.suspendedAt) throw Error('这局已搁置，请先恢复对局');
     return transcribe(hearing, req, session, AbortSignal.any([ctx.signal, context.signal]));
   }));
   ctx.tools.registerTransient({

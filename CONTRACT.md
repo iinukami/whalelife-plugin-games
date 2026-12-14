@@ -1,4 +1,4 @@
-# 游戏平台接口 0.1.14
+# 游戏平台接口 0.1.15
 
 父插件 ID 为 `games`。子插件放在 `sub/<gameId>/`，在自己的 manifest 里声明 `depends: [games]`，拥有自己的启停生命周期。父插件通过宿主的公开服务接收子插件注册。
 
@@ -40,6 +40,40 @@ await ctx.get('games').registerGame({ id, title }, { newGame, view, act, bot }, 
 声明后父插件向 `newGame({inviteWhale, botCount})` 传递玩家选择，未声明的字段省略。适配器以 `view.players[].role` 返回实际名单，每席为 `human`、`whale` 或 `bot`。至少有一席本地玩家，至多一席本地 AI，席位索引在本局内稳定。父插件复核名单后按角色调度，无机器人席的游戏可以省略 `bot`。共享游戏桌和重开入口都使用这套接口。
 
 未邀请本地 AI 的桌只保存本地对局。受邀时按开局选择的上下文模式结算。旧局按存档恢复实际名单。固定席旧游戏仍使用无参 `newGame()`，未邀请时其预留角色可由本地玩家操作。
+
+## 行动参数
+
+从 0.1.15 起，在 `view(state).actions` 中逐个声明哪些动作接受参数。示例中的观察需要自由文本，开场可以带一个 JSON 对象，等待只用动作 ID。
+
+```js
+const actions = [
+  { id: 'look', label: '观察', payload: { type: 'text', label: '观察哪里', required: true } },
+  { id: 'begin', label: '开场', payload: { type: 'json', placeholder: '{"startRoom":"码头"}' } },
+  { id: 'wait', label: '等待' }
+]
+```
+
+共享桌会显示输入框。自绘页面在同一次 `POST /plugins/games/api` 中提交动作和参数，`id` 为本桌编号，`version` 取自当前盘面。以下是两种独立的请求示例。
+
+```js
+{ op: 'action', id, version, action: 'look', payload: '我把灯移近，看看门牌上的 #7。' }
+{ op: 'action', id, version, action: 'begin', payload: { startRoom: '码头' } }
+```
+
+平台按完整 ID 校验本席当前合法动作，包括 ID 本身含有 `#` 的情况。参数放在同级的 `payload` 字段。省略 `required` 时可省略参数。文字须含非空白字符，保留原文。JSON 须为对象，可以嵌套数组或对象。文本原文或对象经 `JSON.stringify` 后最多 2000 个 Unicode 码点，超限整步退回。未声明参数的动作只接受原来的调用方式。
+
+子游戏通过 `act(state, actionId, payload)` 取得本次输入，按本局规则校验可选房间、道具等具体值。省略参数时仍以两个实参调用。选择动作与正文一起通过校验才会推进盘面。提交的内容会作为公开资料出现在行动事件、快照、复盘和伙伴读到的桌面中。完整上下文按行动保留参数，总结模式沿用局后感想。
+
+伙伴可以返回 `{action, payload, say?, plan?}`，桌聊 `say` 独立处理。含参数声明的盘面向模型列出原始合法动作。即使只有一个带参数的选项，也保留伙伴的输入机会。内置机器人和条件计划可返回动作 ID，或返回 `{action, payload}`。后续行动要通过新盘面的校验。早期事件与近期事件都保留已提交的 `payload`，压缩事件按 `actionEventFields` 表头读取。
+
+## 搁置与恢复
+
+每个主干会话可以保留多份未完成存档，同时只有一局在玩。用 `GET /plugins/games/catalog` 或 `GET /plugins/games/api` 的 `history` 列出本会话各局。每项包含 `id, gameId, title, startedAt, round, version, finished, suspended`，搁置时另有 `suspendedAt`。用 `active` 查当前桌，搁置后为 `null`，结算后可继续查看终盘。按 `id` 区分同一游戏的不同对局。
+
+- 搁置时向 `/plugins/games/api` POST `{op:'suspend', id, version}`。只对未完对局生效，已停用的游戏也可以搁置。平台先保存，再取消该桌待处理的决定。搁置期间可以复盘，行动、聊天和重试需等恢复后再提交。
+- 恢复时 POST `{op:'resume', id, version}`。先搁置或完成在玩的桌和待处理的结算。恢复时游戏须已启用，平台复核本局所需的能力，按原有席位、人格和上下文设置继续调度。
+
+两种操作成功都返回 `{ok:true}` 并递增本桌版本。刷新状态后再操作，旧版本提交会被拒绝。搁置与恢复均保留原始局号及开局时间，只有真正结算才处理局后记录。每局需要恢复的数据应放进 `state`，由平台写入本桌存档。
 
 ## 结算与原桌聊天
 
@@ -86,9 +120,9 @@ await ctx.get('games').registerGame({ id, title }, { newGame, view, act, bot }, 
 | modelActions(publicView, {seat})（可选） | 在鲸鲸实际行动时将本席公开的合法变体关联到基础动作和一个可选参数。返回 `{parameter, variants:[{id,base,value,label}]}`，没有可合并的选项时返回 `null`。 |
 | speechTurn(publicView, {seat})（可选） | 本席结果已确定、只等待桌边发言时，返回 `{action, result}`。其他回合返回 `null`。 |
 | turnPlanSpec(publicView, {seat})（可选） | 给定鲸鲸行动前的公开局面，返回描述可选后续计划的 JSON 普通对象。当前无法提前判断时返回 `null`。与下一项配套注册。 |
-| resolveTurnPlan(beforePublicView, afterPublicView, {seat, action, plan})（可选） | 根据两份公开局面、已执行的动作 ID 和鲸鲸自定的条件，返回一个当下合法的后续动作 ID，或返回 `null` 让鲸鲸重新判断。 |
-| act(state, actionId) | 新的 state 和已经发生的 events 字符串列表。验证该状态确实允许此动作 |
-| bot(state) | 当前内置玩家选定的合法动作 id |
+| resolveTurnPlan(beforePublicView, afterPublicView, {seat, action, payload, plan})（可选） | 根据公开局面、已执行的动作和伙伴自定的条件，返回后续动作 ID 或 `{action, payload}`，也可返回 `null` 让伙伴重新判断。 |
+| act(state, actionId, payload?) | 验证该状态允许此动作和参数，返回新的 state 和已经发生的 events 字符串列表。 |
+| bot(state) | 内置玩家选定的合法动作 ID 或 `{action, payload}`。 |
 
 桌游视图字段为 `board, players, current, round, rounds, finished, dice, actions, rankings`。公开对局的 `roles` 数组按席位列出本局实际操作者。人类动作须携带所见棋盘的 version；父插件复核席位和版本，持久化后才报告成功。程序重启保留骰子、购买选择和已经发生的动作。
 

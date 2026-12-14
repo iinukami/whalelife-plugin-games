@@ -5,11 +5,13 @@
 import { randomUUID } from 'node:crypto';
 import { gameCapabilities, GameAccess } from './access.mjs';
 import { contextMode, inputContextMode } from './archive.mjs';
+import { acceptsPayload, validatePayload } from './payload.mjs';
 import { recentActionTexts, speechTurnData, tableContextUnavailable } from './whale.mjs';
 import { matchRoles, newRoster, seatedView, seatingChoice, seatingSpec } from './seating.mjs';
 
 function publicMatch(match, replay = false) {
-  const { state, sessionId, seenChat, personaId, moves, legacyLocalControl, contextReceiptVersion, ...visible } = match;
+  const { state, sessionId, seenChat, personaId, moves, activation, legacyLocalControl, contextReceiptVersion, ...visible } = match;
+  visible.suspended = Boolean(match.suspendedAt);
   visible.roles = matchRoles(match);
   visible.chat = { canSendAfterFinish: true };
   return replay ? { ...visible, moves } : visible;
@@ -23,6 +25,11 @@ function note(match, kind, seat, text) {
 
 function snapshot(match, seat, action, round, actionId) {
   match.moves.push({ seq: match.events.length, round, seat, action, actionId, view: match.view });
+}
+
+function adapterChoice(choice) {
+  if (typeof choice === 'string') return { action: choice };
+  return { action: choice?.action, payload: choice?.payload };
 }
 
 function latestChat(match) {
@@ -51,7 +58,7 @@ async function readOptionalHook(read, signal) {
 async function declaredSpeech(game, match, signal) {
   const {view} = match;
   if (typeof game.adapter.speechTurn !== 'function' || match.finished ||
-      view.actions.length !== 1 || view.actions[0].forced === true ||
+      view.actions.length !== 1 || view.actions[0].forced === true || acceptsPayload(view.actions[0]) ||
       matchRoles(match)[view.current] !== 'whale' || game.capabilities.some(item => item.required)) return null;
   const hookSignal = AbortSignal.any([signal, AbortSignal.timeout(optionalInputTimeoutMs)]);
   const declaration = await readOptionalHook(() => game.adapter.speechTurn(
@@ -77,6 +84,7 @@ function settledRecord(match) {
 }
 
 function nextTask(match) {
+  if (match.suspendedAt) return null;
   const roles = matchRoles(match);
   if (!match.finished && roles[match.view.current] === 'bot') return 'bot';
   if (!roles.includes('whale')) return null;
@@ -96,6 +104,7 @@ export class Tables {
     this.access = access;
     this.games = new Map();
     this.jobs = new Map();
+    this.controllers = new Map();
     this.contextReturns = new Map();
     this.wakeAgain = new Map();
     this.errors = new Map();
@@ -147,7 +156,8 @@ export class Tables {
     const latest = history[0];
     return {
       games: [...this.games.values()].map(({ id, title, category }) => ({ id, title, category })),
-      active: latest ? { id: latest.id, gameId: latest.gameId, finished: latest.finished } : null,
+      active: latest && !latest.suspended
+        ? { id: latest.id, gameId: latest.gameId, finished: latest.finished, version: latest.version } : null,
       history,
       inputContext: this.inputContext,
       settings: this.archive.settings,
@@ -155,7 +165,9 @@ export class Tables {
   }
   async status(sessionId) {
     const history = this.archive.history(sessionId);
-    const match = history.length ? await this.archive.read(sessionId, history[0].id) : null;
+    const latest = history[0];
+    const saved = latest && !latest.suspended ? await this.archive.read(sessionId, latest.id) : null;
+    const match = saved?.suspendedAt ? null : saved;
     const busy = match ? this.jobs.has(match.id) : false;
     let error = this.errors.get(match?.id);
     if (match && !busy && !error && nextTask(match)) error = '对局已暂停，可以从当前进度继续';
@@ -163,14 +175,16 @@ export class Tables {
       active: match && publicMatch(match), history, busy, error, settings: this.archive.settings, inputContext: this.inputContext };
   }
   async replay(sessionId, id) { return publicMatch(await this.archive.read(sessionId, id), true); }
+  async requireFreeTable(sessionId) {
+    const latest = this.archive.history(sessionId)[0];
+    if (!latest || latest.suspended) return;
+    if (!latest.finished) throw Error('请先完成当前对局或搁置本局');
+    if (settlementTask(await this.archive.read(sessionId, latest.id))) throw Error('请先完成当前对局及局后记录');
+  }
   async start(sessionId, gameId, requestedMode, seating) {
     return this.serialize(async () => {
       const mode = contextMode(requestedMode === undefined ? this.archive.settings.contextMode : requestedMode);
-      const previous = this.archive.history(sessionId)[0];
-      if (previous) {
-        const match = await this.archive.read(sessionId, previous.id);
-        if (!match.finished || settlementTask(match)) throw Error('请先完成当前对局及局后记录');
-      }
+      await this.requireFreeTable(sessionId);
       const game = this.game(gameId);
       const choice = seatingChoice(game.seating, seating);
       const inputMode = this.archive.settings.inputContextMode;
@@ -201,17 +215,19 @@ export class Tables {
       note(match, 'system', null, roles.length + ' 位玩家已入座');
       if (match.finished) match.settlementSeq = match.events.length;
       snapshot(match, null, '开桌', view.round);
-      await this.archive.save(match);
+      await this.archive.activate(match);
       return match.id;
     });
   }
-  async move(match, action, seat, automatic, planFromSeq) {
+  async move(match, action, seat, { payload, automatic, planFromSeq } = {}) {
     const game = this.game(match.gameId);
     const roles = matchRoles(match);
     const selected = match.view.actions.find(item => item.id === action);
-    if (match.finished || match.view.current !== seat || !selected) throw Error('这一步已失效，请查看最新棋盘');
+    if (match.finished || match.suspendedAt || match.view.current !== seat || !selected) throw Error('这一步已失效，请查看最新棋盘');
+    const input = validatePayload(selected, payload);
     const round = match.view.round;
-    const result = await game.adapter.act(match.state, action);
+    const result = input === undefined ? await game.adapter.act(match.state, action)
+      : await game.adapter.act(match.state, action, structuredClone(input));
     const updatedView = seatedView(await game.adapter.view(result.state), roles, match.legacyLocalControl, match.personaName);
     game.signal.throwIfAborted();
     note(match, 'action', seat, result.events.length ? result.events.join(' ') : selected.label);
@@ -224,6 +240,10 @@ export class Tables {
     }
     match.version++;
     snapshot(match, seat, selected.label, round, action);
+    if (input !== undefined) {
+      match.events.at(-1).payload = input;
+      match.moves.at(-1).payload = input;
+    }
     if (automatic) {
       const receipt = { automatic, ...(planFromSeq === undefined ? {} : {planFromSeq}) };
       Object.assign(match.events.at(-1), receipt);
@@ -249,9 +269,11 @@ export class Tables {
   async followPlan(game, before, after, answer, signal) {
     if (signal.aborted || !sameTurnAfter(before, after)) return;
     const seat = before.view.current;
-    const action = await readOptionalHook(() => game.adapter.resolveTurnPlan(
-      structuredClone(before.view), structuredClone(after.view), { seat, action: answer.action, plan: answer.plan }
-    ), signal);
+    const first = { seat, action: answer.action, plan: answer.plan };
+    if (answer.payload !== undefined) first.payload = structuredClone(answer.payload);
+    const { action, payload } = adapterChoice(await readOptionalHook(() => game.adapter.resolveTurnPlan(
+      structuredClone(before.view), structuredClone(after.view), first
+    ), signal));
     if (signal.aborted || typeof action !== 'string' || !after.view.actions.some(option => option.id === action)) return;
     // The next seat gets its own speaking opportunity, including on the ordinary-turn fallback.
     if (await declaredSpeech(game, after, signal)) return;
@@ -260,7 +282,7 @@ export class Tables {
       const current = await this.archive.read(before.sessionId, before.id);
       if (signal.aborted || this.games.get(game.id) !== game || !sameTurnAfter(before, current) ||
           current.events.at(-1)?.seq !== planFromSeq || !current.view.actions.some(option => option.id === action)) return;
-      try { await this.move(current, action, seat, 'plan', planFromSeq); }
+      try { await this.move(current, action, seat, { payload, automatic: 'plan', planFromSeq }); }
       catch { return; } // A rejected conditional action leaves the first saved move intact.
       if (!signal.aborted) await this.archive.save(current);
     });
@@ -305,12 +327,43 @@ export class Tables {
     });
     if (await writing === false) throw Error('记录已保存在本地，请更新 WhaleLife 主干后再带回会话');
   }
+  async switchTable(match, command) {
+    if (!Number.isSafeInteger(command.version) || command.version !== match.version) throw Error('棋盘已更新，请刷新后重试');
+    if (match.finished) throw Error('这局已经结算，可以查看复盘');
+    if (command.op === 'suspend') {
+      if (match.suspendedAt) throw Error('这局已经搁置');
+      match.suspendedAt = new Date().toISOString();
+      match.version++;
+      await this.archive.save(match);
+      // Cancel only after the save succeeds. A late answer from this run must
+      // never write to the table, even if it is immediately resumed.
+      this.controllers.get(match.id)?.abort();
+      this.controllers.delete(match.id);
+      this.jobs.delete(match.id);
+      this.wakeAgain.delete(match.id);
+      this.errors.delete(match.id);
+      return false;
+    }
+    if (!match.suspendedAt) throw Error('这局没有搁置');
+    await this.requireFreeTable(match.sessionId);
+    const game = this.game(match.gameId);
+    if (matchRoles(match).includes('whale')) {
+      this.requireInputMode(match.inputContextMode);
+      await this.access.checkRequired(game);
+    }
+    game.signal.throwIfAborted();
+    match.version++;
+    await this.archive.activate(match);
+    return 'all';
+  }
   async human(sessionId, command) {
     if (command.op === 'returnContext' || command.op === 'returnSummary') {
       return this.returnSavedContext(sessionId, command.id, command.op === 'returnSummary');
     }
     const scope = await this.serialize(async () => {
       const match = await this.archive.read(sessionId, command.id);
+      if (command.op === 'suspend' || command.op === 'resume') return this.switchTable(match, command);
+      if (match.suspendedAt) throw Error('这局已搁置，请先恢复对局');
       if (command.op === 'retry') {
         if (!nextTask(match)) throw Error('这盘没有等待继续的操作');
         return;
@@ -332,7 +385,7 @@ export class Tables {
         if (command.version !== match.version) throw Error('棋盘已更新，请在最新棋盘上选择');
         const seat = match.view.current;
         if (matchRoles(match)[seat] !== 'human') throw Error('现在不是本地玩家的回合');
-        await this.move(match, command.action, seat);
+        await this.move(match, command.action, seat, { payload: command.payload });
       } else if (command.op === 'chat') {
         const requestId = command.requestId;
         if (requestId !== undefined && (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{1,80}$/.test(requestId))) {
@@ -364,20 +417,26 @@ export class Tables {
       return;
     }
     this.errors.delete(id);
-    const job = this.drain(sessionId, id, scope)
-      .catch(error => { if (!this.signal.aborted) this.errors.set(id, error.message || '游戏处理失败，请重试'); })
+    const controller = new AbortController();
+    const runSignal = AbortSignal.any([this.signal, controller.signal]);
+    this.controllers.set(id, controller);
+    const job = this.drain(sessionId, id, scope, runSignal)
+      .catch(error => { if (!runSignal.aborted) this.errors.set(id, error.message || '游戏处理失败，请重试'); })
       .finally(() => {
+        if (this.jobs.get(id) !== job) return;
         this.jobs.delete(id);
+        this.controllers.delete(id);
         const pendingScope = this.wakeAgain.get(id);
         this.wakeAgain.delete(id);
         if (pendingScope && !this.errors.has(id)) this.kick(sessionId, id, pendingScope);
       });
     this.jobs.set(id, job);
   }
-  async drain(sessionId, id, scope) {
+  async drain(sessionId, id, scope, runSignal) {
     for (;;) {
-      this.signal.throwIfAborted();
+      runSignal.throwIfAborted();
       const match = await this.archive.read(sessionId, id);
+      runSignal.throwIfAborted();
       const mode = nextTask(match);
       if (!mode || (scope === 'postgame' && mode !== 'postgame')) return;
       if (mode === 'remember' || mode === 'full') {
@@ -394,9 +453,9 @@ export class Tables {
       if (mode !== 'bot') this.requireInputMode(match.inputContextMode);
       // A finished table remains available even if the game that created it was removed.
       const game = match.finished ? this.games.get(match.gameId) : this.game(match.gameId);
-      let signal = game ? AbortSignal.any([this.signal, game.signal]) : this.signal;
+      let signal = game ? AbortSignal.any([runSignal, game.signal]) : runSignal;
       const forced = mode === 'turn' && match.view.actions.length === 1 &&
-        match.view.actions[0].forced === true && latestChat(match) <= match.seenChat &&
+        match.view.actions[0].forced === true && !acceptsPayload(match.view.actions[0]) && latestChat(match) <= match.seenChat &&
         !game.capabilities.some(item => item.required);
       let answer, turnPlanSpec, modelActions, personaId, speech;
       if (!forced && mode !== 'bot') {
@@ -407,7 +466,7 @@ export class Tables {
         }
       }
       if (forced) answer = { action: match.view.actions[0].id };
-      else if (mode === 'bot') answer = { action: await game.adapter.bot(match.state) };
+      else if (mode === 'bot') answer = adapterChoice(await game.adapter.bot(match.state));
       else if (speech) {
         const reply = await this.whale.speak({sessionId, personaId, data:speech, signal});
         answer = {say:reply.say, personaId:reply.personaId, action:match.view.actions[0].id};
@@ -420,7 +479,8 @@ export class Tables {
             seat: input.roles.indexOf('whale'), mode, recentActionTexts: recentActionTexts(input.events, mode) });
           signal.throwIfAborted();
         }
-        if (mode === 'turn' && match.view.actions.length > 1 && typeof game.adapter.modelActions === 'function') {
+        if (mode === 'turn' && match.view.actions.length > 1 && typeof game.adapter.modelActions === 'function' &&
+            !match.view.actions.some(acceptsPayload)) {
           const hookSignal = AbortSignal.any([signal, AbortSignal.timeout(optionalInputTimeoutMs)]);
           modelActions = await readOptionalHook(() => game.adapter.modelActions(
             structuredClone(match.view), {seat:match.view.current}), hookSignal);
@@ -442,7 +502,7 @@ export class Tables {
       const committed = await this.serialize(async () => {
         signal.throwIfAborted();
         const current = await this.archive.read(sessionId, id);
-        if (current.finished && mode !== 'reflection' && mode !== 'postgame') return;
+        if (current.suspendedAt || (current.finished && mode !== 'reflection' && mode !== 'postgame')) return;
         if (mode !== 'chat' && match.version !== current.version) return;
         if (forced && latestChat(current) > current.seenChat) return;
         if (speech && (latestChat(current) !== latestChat(match) ||
@@ -457,7 +517,9 @@ export class Tables {
             current.seenChat = Math.max(current.seenChat, latestChat(match));
             if (answer.say) note(current, 'chat', matchRoles(current).indexOf('whale'), answer.say);
           }
-          if (mode !== 'chat' && mode !== 'postgame') await this.move(current, answer.action, match.view.current, forced ? 'forced' : undefined);
+          if (mode !== 'chat' && mode !== 'postgame') {
+            await this.move(current, answer.action, match.view.current, { payload: answer.payload, automatic: forced ? 'forced' : undefined });
+          }
         }
         await this.archive.save(current);
         return current;

@@ -38,6 +38,9 @@ section, #loading, .notice { margin-top: 1.5rem; }
 .entries strong, .context-setting strong { display: block; font-size: 1rem; line-height: 1.5; font-weight: 650; }
 small { display: block; margin-top: .2rem; line-height: 1.55; }
 .entries li > div, .context-setting span { min-width: 0; overflow-wrap: anywhere; }
+.row-actions { display: flex; align-items: center; gap: .55rem; flex: none; }
+.row-actions button { color: var(--paper); background: var(--accent); border-color: var(--accent); }
+.row-actions button:hover { filter: brightness(1.12); }
 .open, button { flex: none; font: inherit; font-size: .875rem; text-decoration: none; color: var(--accent); background: var(--paper); border: 1px solid var(--line); padding: .42rem .72rem; border-radius: 7px; cursor: pointer; }
 .open:hover, button:hover { color: var(--accent); background: var(--tint); }
 .empty { padding: 1rem; background: var(--wash); border-radius: 8px; line-height: 1.6; }
@@ -61,6 +64,10 @@ input[type=search] { font: inherit; color: var(--ink); background: var(--paper);
 button[aria-disabled=true] { opacity: .65; cursor: wait; }
 .notice { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .7rem 1rem; background: var(--wash); border: 1px solid var(--line); border-radius: 8px; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+@media (max-width: 560px) {
+  #unfinished li, #matches li { flex-direction: column; align-items: flex-start; gap: .65rem; }
+  .row-actions { flex-wrap: wrap; max-width: 100%; }
+}
 @media (max-width: 420px) {
   nav { gap: .85rem; font-size: .9rem; }
   .entries li { padding: .8rem; gap: .6rem; }

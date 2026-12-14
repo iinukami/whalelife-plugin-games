@@ -38,6 +38,7 @@ test('only the transient tool sees the board; final and actions return to the ga
     const result = read();
     assert.equal(result.receipt, null);
     assert.equal(result.content.mode, 'turn');
+    assert.doesNotMatch(result.content.instruction, /payload/);
     assert.equal(result.content.view.title, '本桌私有标记');
     assert.equal(result.content.events[0].text, '本桌私有标记聊天');
     assert.doesNotMatch(JSON.stringify(result), /not-model-input|private control token/);
@@ -50,6 +51,37 @@ test('only the transient tool sees the board; final and actions return to the ga
 test('a no-tool model gets no board and cannot submit even a legal-looking action', async () => {
   const f = fixture(input => { assert.doesNotMatch(JSON.stringify(input), /本桌私有标记/); return '{"action":"buy"}'; });
   await assert.rejects(f.whale.decide({ sessionId: 's', match: match(), mode: 'turn' }), /未读取/);
+});
+
+test('AI action payloads are bound to the exact offered action and kept distinct from chat and plans', async () => {
+  const table = {...match(), personaId:'invited', modelView:{scene:'码头'}};
+  const note = '看看门上 #7 的号牌。';
+  table.view.actions = [
+    {id:'look', label:'察看', payload:{type:'text', required:true, label:'动作描述'}},
+    {id:'look#7', label:'察看指定位置', payload:{type:'json', placeholder:'船号'}},
+    {id:'wait', label:'等待'},
+  ];
+  function turn(answer) {
+    const f = fixture(input => {
+      assert.deepEqual(input.task.data.view.actions, table.view.actions);
+      assert.match(input.text, /payload.*2000/);
+      assert.doesNotMatch(input.text, /动作描述|察看指定位置/);
+      return JSON.stringify(answer);
+    }, {transientTaskData:true});
+    return f.whale.decide({sessionId:'s', match:table, mode:'turn', turnPlanSpec:{next:'可选行动'}});
+  }
+  for (const answer of [{action:'look', payload:note, say:'稍等', plan:{next:'wait'}},
+    {action:'look#7',payload:{boat:7}}, {action:'look#7'}, {action:'wait'}]) {
+    assert.deepEqual(await turn(answer), {...answer, personaId:'invited'});
+  }
+  await assert.rejects(turn({action:'look#other'}), /不可用/);
+  await assert.rejects(turn({action:'look'}), /请填写/);
+  await assert.rejects(turn({action:'look',payload:{}}), /非空文字/);
+  await assert.rejects(turn({action:'look',payload:'鲸'.repeat(2001)}), /2000/);
+  await assert.rejects(turn({action:'look#7',payload:note}), /JSON 对象/);
+  await assert.rejects(turn({action:'wait',payload:note}), /不接受/);
+  const chat = fixture((_input,read) => { read(); return '{"payload":"行动"}'; });
+  await assert.rejects(chat.whale.decide({sessionId:'s', match:table, mode:'chat'}), /不属于/);
 });
 
 test('protected first input can decide with the complete table packet, and supplemental reads remain scoped', async () => {
@@ -213,6 +245,8 @@ test('decision payload uses the public summary and recent window; current job ca
   }));
   Object.assign(table.events.at(-2), {automatic:'forced',planFromSeq:2});
   Object.assign(table.events.at(-1), {automatic:'plan',planFromSeq:70});
+  table.events[0].payload = '查看灯塔';
+  table.events.at(-1).payload = {room:'阁楼'};
   let initialBytes;
   const f = fixture((_input, read) => {
     assert.equal(read({}, {fullView:true}).content.available, false);
@@ -234,6 +268,7 @@ test('decision payload uses the public summary and recent window; current job ca
     assert.equal(unpacked.at(-2).planFromSeq,undefined);
     assert.equal(unpacked.at(-1).automatic,'plan');
     assert.equal(unpacked.at(-1).planFromSeq,70);
+    assert.deepEqual(unpacked.at(-1).payload, {room:'阁楼'});
     assert.doesNotMatch(JSON.stringify(initial), /展示层标记|invented|不应进入模型的请求凭据/);
     let cursor = initial.beforeSeq;
     const sequence = unpacked.map(e => e.seq);
@@ -241,6 +276,7 @@ test('decision payload uses the public summary and recent window; current job ca
       const page = read({}, {beforeSeq:cursor});
       assert.equal(page.receipt, null);
       assert.equal(page.content.view, undefined);
+      if (!page.content.beforeSeq) assert.equal(page.content.events[0].payload, '查看灯塔');
       sequence.unshift(...page.content.events.map(e => e.seq));
       cursor = page.content.beforeSeq;
     }
@@ -263,12 +299,14 @@ test('reflection sees the whole supplied settlement timeline; postgame can speak
   table.view = { finished:true, actions:[], rankings:[{seat:0,place:1},{seat:1,place:2}] };
   table.modelView = { result:'终局' };
   table.events = Array.from({length:35}, (_, i) => ({ seq:i+1, seat:0, kind:'action', text:'第'+(i+1)+'步' }));
+  table.events[0].payload = '先去码头';
   let answer = '{"say":"是的，我们收桌啦。"}';
   const f = fixture((_input, read) => {
     const current = read().content;
     assert.deepEqual(current.view.rankings, table.view.rankings);
     if (current.mode === 'reflection') {
       assert.deepEqual(current.events.map(e => e.text), table.events.map(e => e.text));
+      assert.equal(current.events[0].payload, '先去码头');
       assert.equal(current.beforeSeq, undefined);
       return '{"reflection":"收桌的那一刻很开心。"}';
     }

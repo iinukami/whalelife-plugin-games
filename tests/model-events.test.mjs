@@ -44,6 +44,17 @@ test('15- and 16-event windows round-trip in order with verbatim conversations a
   }
 });
 
+test('text and structured action payloads survive both packed rows and optional column gaps', () => {
+  const events = actions(16);
+  events[2].payload = '第一行\n第二行 # 🐳';
+  Object.assign(events[4], {automatic:'plan', planFromSeq:events[0].seq, payload:{seats:[1, 2]}});
+  const packet = compactRecentEvents(events);
+  assert.equal(packet.actionEventFields.at(-1), 'payload');
+  assert.equal(packet.events[2], events[2]);
+  assert.ok(Array.isArray(packet.events[4]));
+  assert.deepEqual(restored(packet), events);
+});
+
 test('an explicit null, missing optional columns, extensions and old rows remain distinguishable', () => {
   const events = actions(16);
   Object.assign(events[3], {phase:null, automatic:'plan', planFromSeq:events[1].seq});

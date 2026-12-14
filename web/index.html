@@ -35,7 +35,13 @@
       </label>
     </section>
     <section id="table" aria-labelledby="table-title" hidden>
-      <div class="table-heading"><div><p class="eyebrow">当前游戏</p><h1 id="table-title">游戏桌</h1></div><div class="round-label" id="round-label"></div></div>
+      <div class="table-heading">
+        <div><p class="eyebrow">当前游戏</p><h1 id="table-title">游戏桌</h1></div>
+        <div class="table-tools">
+          <div class="round-label" id="round-label"></div>
+          <button id="suspend-table" class="quiet compact" type="button" hidden>搁置本局</button>
+        </div>
+      </div>
       <div class="table-layout">
         <div class="board-column">
           <details id="rules" class="rules" hidden>
@@ -48,6 +54,7 @@
           <section class="action-panel panel" aria-labelledby="action-heading">
             <div class="panel-head"><h2 id="action-heading">本回合</h2><span id="action-status" role="status"></span></div>
             <div id="actions" class="action-buttons"></div>
+            <div id="action-feedback" class="action-buttons"></div>
             <div id="settlement"></div>
           </section>
         </div>

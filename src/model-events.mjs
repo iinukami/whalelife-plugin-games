@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
-const actionFields = ['seq', 'at', 'round', 'seat', 'text', 'phase', 'automatic', 'planFromSeq'];
+const actionFields = ['seq', 'at', 'round', 'seat', 'text', 'phase', 'automatic', 'planFromSeq', 'payload'];
 const knownKeys = new Set(['kind', ...actionFields]);
 export const actionEventHint = 'events 中的数组均为 action，按 actionEventFields 列序读取，省略的尾项表示原字段缺失。';
 

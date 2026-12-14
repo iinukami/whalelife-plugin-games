@@ -20,6 +20,7 @@ let mutation = false;
 let pendingSetting = null;
 let refreshing = false;
 let renderKey = '';
+let actionKey = '';
 let tableId = '';
 let pollTimer;
 let chatAttempt = null;
@@ -178,6 +179,7 @@ function dateText(value, mode = 'full') {
   if (!Number.isFinite(date.getTime())) return '';
   const options = mode === 'clock' ? {hour:'2-digit', minute:'2-digit'} :
     {year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit'};
+  if (mode === 'save') options.second = '2-digit';
   return date.toLocaleString('zh-CN', {...options, hour12:false}).replaceAll('/', '-');
 }
 
@@ -301,14 +303,37 @@ function renderLobby() {
     }
     const current = data.active;
     if (childGame && current && current.gameId !== game.id && !settled(current)) {
-      copy.append(el('p','occupied','当前桌已由《' + current.title + '》占用。完成对局及结算后可以开新桌。'),
+      const message = current.finished ? '请先完成《' + current.title + '》的局后记录。' :
+        '请先搁置或完成《' + current.title + '》，再开新桌或继续存档。';
+      copy.append(el('p','occupied',message),
         gameLink(current.gameId,current.finished ? '查看结算' : '继续对局'));
     } else {
       copy.append(startForm(game,'开一桌　→','start'));
     }
     card.append(copy);
     root.append(card);
+    appendSavedTables(root, game);
   }
+}
+
+function appendSavedTables(root, game) {
+  const saved = data.history.filter(item => item.gameId === game.id && item.suspended);
+  if (!saved.length) return;
+  const section = el('section','saved-tables');
+  section.append(el('h3','',childGame ? '已搁置的对局' : game.title + ' · 已搁置的对局'));
+  for (const item of saved) {
+    const row = el('div','saved-table');
+    const details = el('div');
+    const round = '第 ' + item.round + ' 回合';
+    const start = dateText(item.startedAt,'save') + ' 开局';
+    details.append(el('strong','',round),el('small','muted',start));
+    const resume = button('恢复对局','quiet',() => send({op:'resume', id:item.id, version:item.version}));
+    resume.setAttribute('aria-label','恢复对局 · ' + game.title + ' · ' + round + ' · ' + start);
+    resume.disabled = !canStart();
+    row.append(details,resume);
+    section.append(row);
+  }
+  root.append(section);
 }
 
 function playerName(match, seat) {
@@ -339,7 +364,7 @@ function token(seat, name) {
   return item;
 }
 
-function chatRow(match,event) {
+function chatRow(match,event,payload = event.payload) {
   const row = el('div',event.kind === 'chat' ? 'chat-row' : 'log-row');
   if (event.kind === 'chat') {
     const meta = el('div','chat-meta');
@@ -349,7 +374,12 @@ function chatRow(match,event) {
   } else {
     row.append(el('span','event-tag','回合 ' + event.round));
     if (event.automatic === 'plan') row.append(el('span','event-tag','按' + playerName(match,event.seat) + '的计划'));
-    row.append(el('span','',event.text));
+    const entry = el('span','',event.text);
+    if (payload !== undefined) {
+      const content = typeof payload === 'string' ? payload : JSON.stringify(payload);
+      if (content !== event.text) entry.append(el('span','action-detail',content));
+    }
+    row.append(entry);
   }
   return row;
 }
@@ -418,8 +448,98 @@ function renderSettlement(match) {
     for (const game of games) {
       const label = games.length === 1 && game.id === match.gameId ? '再开一桌' : '开桌 · ' + game.title;
       result.append(startForm(game,label,'primary'));
+      appendSavedTables(result,game);
     }
   }
+}
+
+function readActionPayload(raw,spec) {
+  if (!raw.trim()) {
+    if (spec.required === true) throw Error('请填写这一步的内容。');
+    return;
+  }
+  let value = raw;
+  if (spec.type === 'json') {
+    try {
+      value = JSON.parse(raw,(_key,item) => {
+        if (typeof item === 'number' && !Number.isFinite(item)) throw Error('数值超出范围');
+        return item;
+      });
+    }
+    catch { throw Error('请检查 JSON 格式。'); }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('请填写一个 JSON 对象。');
+  }
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  if (Array.from(text).length > 2000) throw Error('行动内容请控制在 2000 字以内。');
+  return value;
+}
+
+function actionForm(option, command) {
+  const spec = option.payload;
+  const form = el('form','action-form');
+  form.hidden = true;
+  const input = el('textarea');
+  input.name = 'payload';
+  input.rows = 2;
+  input.required = spec.required === true;
+  input.placeholder = spec.placeholder || (spec.type === 'json' ? '填写 JSON 对象' : '描述这一步怎么做');
+  const caption = spec.label || option.label;
+  const label = el('label','',caption + (input.required ? '（必填）' : '（选填）'));
+  label.append(input);
+  const submit = el('button','primary','提交行动');
+  submit.type = 'submit';
+  input.addEventListener('input',() => input.setCustomValidity(''));
+  form.addEventListener('submit',event => {
+    event.preventDefault();
+    if (mutation || form.hidden || data.active?.id !== command.id || data.active.version !== command.version) return;
+    try {
+      const payload = readActionPayload(input.value,spec);
+      void send({...command,payload});
+    } catch (error) {
+      input.setCustomValidity(error.message);
+      input.reportValidity();
+    }
+  });
+  form.append(label,submit);
+  return form;
+}
+
+function renderActions(match,mine) {
+  const root = $('actions');
+  if (match.finished || !mine) {
+    root.replaceChildren();
+    actionKey = '';
+    return;
+  }
+  // Keep the current editors mounted while chat, voice or polling updates the table.
+  const key = JSON.stringify([match.id,match.version,match.view.actions]);
+  if (actionKey !== key) {
+    root.replaceChildren();
+    const editors = [];
+    for (const option of match.view.actions) {
+      const command = {op:'action',id:match.id,version:match.version,action:option.id};
+      if (!['text','json'].includes(option.payload?.type)) {
+        root.append(button(option.label,'primary',() => send(command)));
+        continue;
+      }
+      const form = actionForm(option,command);
+      const control = button(option.label,'quiet',() => {
+        const open = form.hidden;
+        for (const editor of editors) {
+          const selected = open && editor.form === form;
+          editor.form.hidden = !selected;
+          editor.control.setAttribute('aria-expanded',String(selected));
+        }
+        if (open) form.elements.payload.focus();
+      });
+      control.setAttribute('aria-expanded','false');
+      editors.push({form,control});
+      root.append(control);
+    }
+    for (const editor of editors) root.append(editor.form);
+    actionKey = key;
+  }
+  for (const control of root.querySelectorAll('button')) control.disabled = mutation;
 }
 
 function renderTable(match) {
@@ -435,6 +555,10 @@ function renderTable(match) {
   $('rules').hidden = !match.view.rules;
   $('rules-text').textContent = match.view.rules || '';
   $('round-label').textContent = match.finished ? '已结算' : '第 ' + match.view.round + ' / ' + match.view.rounds + ' 回合';
+  const suspend = $('suspend-table');
+  suspend.hidden = match.finished;
+  suspend.disabled = mutation;
+  suspend.onclick = () => send({op:'suspend',id:match.id,version:match.version});
   drawGame(match,'renderPlayers',{root:$('players')});
   drawGame(match,'renderBoard',{board:$('board'),details:$('board-detail')});
   renderChat(match);
@@ -444,15 +568,9 @@ function renderTable(match) {
   const who = mine && humanSeatCount === 1 ? '轮到你了' : playerName(match,current) + ' 的回合';
   $('action-heading').textContent = match.finished ? '对局结算' : who;
   $('action-status').textContent = match.finished ? '' : mine ? '选择你的行动' : data.error ? '行动暂停' : '等待行动…';
-  const actions = $('actions');
+  renderActions(match,mine);
+  const actions = $('action-feedback');
   actions.replaceChildren();
-  if (!match.finished && mine) {
-    for (const option of match.view.actions) {
-      const control = button(option.label,'primary',() => send({op:'action',id:match.id,version:match.version,action:option.id}));
-      control.disabled = mutation;
-      actions.append(control);
-    }
-  }
   if (data.error) {
     const missing = requiredAccess(match.gameId);
     if (missing.length && (!match.roles || match.roles.includes('whale'))) actions.append(accessHelp(missing, tablePersonaName(match)));
@@ -485,16 +603,22 @@ async function openReplay(id) {
   }
 }
 
+function historyState(match) {
+  if (match.suspended) return '已搁置';
+  return match.finished ? '已结算' : '进行中';
+}
+
 function renderHistory() {
   const filter = $('history-filter').value.trim().toLowerCase();
-  const records = data.history.filter(item => atThisEntry(item) && (item.title + ' ' + dateText(item.startedAt)).toLowerCase().includes(filter));
+  const records = data.history.filter(item => atThisEntry(item) &&
+    [item.title,dateText(item.startedAt),historyState(item)].join(' ').toLowerCase().includes(filter));
   const list = $('history-list');
   list.replaceChildren();
   for (const record of records) {
     const entry = button('','history-row',() => openReplay(record.id));
     const detail = el('span','');
     detail.append(el('strong','',record.title),el('small','',dateText(record.startedAt)));
-    entry.append(detail,el('span','history-state',record.finished ? '已结算　→' : '进行中　→'));
+    entry.append(detail,el('span','history-state',historyState(record) + '　→'));
     list.append(entry);
   }
   if (!records.length) list.append(el('p','empty',filter ? '没有找到匹配的对局。' : '开桌后可以在这里查看记录。'));
@@ -505,7 +629,7 @@ function renderReplay(match) {
   const selected = root.dataset.match === match.id ? root.querySelector('[name=round]')?.value : '';
   root.dataset.match = match.id;
   root.replaceChildren();
-  root.append(el('h2','',match.title),el('p','muted',dateText(match.startedAt) + ' · ' + (match.finished ? '已结算' : '进行中')));
+  root.append(el('h2','',match.title),el('p','muted',dateText(match.startedAt) + ' · ' + historyState(match)));
   if (match.finished) {
     showRetainedContext(root, match, false);
     const outcome = el('div');
@@ -525,10 +649,11 @@ function renderReplay(match) {
   const snapshotBoard = el('div','replay-board');
   const snapshotDetail = el('p','board-detail');
   const timeline = el('div','timeline');
+  const payloads = new Map((match.moves || []).filter(move => move.payload !== undefined).map(move => [move.seq,move.payload]));
   function filterEvents() {
     const events = match.events.filter(e => !select.value || String(e.round) === select.value);
     timeline.replaceChildren(...events.map(e => {
-      const row = chatRow(match,e);
+      const row = chatRow(match,e,payloads.get(e.seq));
       row.dataset.seq = String(e.seq);
       return row;
     }));

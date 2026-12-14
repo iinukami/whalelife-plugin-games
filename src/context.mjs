@@ -19,8 +19,8 @@ function transcript(match, legacy = false) {
   const rows = match.events.filter(event => event.phase !== 'postgame').map(({ seq, at, round, kind, seat, text, automatic, planFromSeq }) =>
     ({ type: '事件', seq, at, round, kind, seat, text, automatic, planFromSeq }));
   let previous = {};
-  for (const { seq, round, seat, action, actionId, view, automatic, planFromSeq } of match.moves) {
-    rows.push({ type: '行动', seq, round, seat, action, actionId, automatic: legacy ? undefined : automatic, planFromSeq, ...viewChanges(previous, view) });
+  for (const { seq, round, seat, action, actionId, payload, view, automatic, planFromSeq } of match.moves) {
+    rows.push({ type: '行动', seq, round, seat, action, actionId, payload, automatic: legacy ? undefined : automatic, planFromSeq, ...viewChanges(previous, view) });
     previous = view;
   }
   // Stable sort places each event immediately before the resulting public board.

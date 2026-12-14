@@ -14,6 +14,8 @@ class Element extends EventTarget {
   dataset = {};
   classList = { toggle() {} };
   value = '';
+  get firstElementChild() { return this.children[0]; }
+  get lastElementChild() { return this.children.at(-1); }
   contains() { return false; }
   replaceChildren(...children) { this.children = children; }
   append(...children) { this.children.push(...children); }
@@ -23,6 +25,75 @@ class Element extends EventTarget {
   querySelector() { return null; }
   add(option) { this.children.push(option); }
 }
+
+test('the lobby suspends the active table, reopens a specific save and keeps unavailable games readable', async () => {
+  const [html, script] = await Promise.all(['lobby.html', 'lobby.js'].map(file =>
+    readFile(new URL('../web/' + file, import.meta.url), 'utf8')));
+  const nodes = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => [id, new Element()]));
+  const document = Object.assign(new EventTarget(), {querySelectorAll: () => [], getElementById: id => nodes.get(id),
+    createElement: () => new Element()});
+  const window = Object.assign(new EventTarget(), {top: {location: {href: '/#plugin:games'}}});
+  const game = {id:'story', title:'测试桌'};
+  const base = {gameId:game.id, title:game.title, startedAt:'2026-05-21T12:13:00Z', finished:false, version:4};
+  const live = {...base, id:'live', round:5};
+  const older = {...base, id:'old', round:3, suspended:true, version:9, suspendedAt:'2026-05-21T12:15:00Z'};
+  const other = {...base, id:'other', round:7, suspended:true, suspendedAt:'2026-05-21T12:14:00Z'};
+  const disabled = {...base, id:'offline', title:'未启用的桌', gameId:'disabled', suspended:true};
+  const done = {...base, id:'done', finished:true};
+  const catalog = {games:[game], active:live, history:[other, live, disabled, done, older], settings:{keepReflection:true}};
+  const commands = [];
+  let rejectResume = true;
+  const fetch = async (url, options) => {
+    if (options?.method !== 'POST') return Response.json(catalog);
+    assert.equal(url, '/plugins/games/api');
+    const command = JSON.parse(options.body);
+    commands.push(command);
+    if (command.op === 'resume' && rejectResume) return Response.json({error:'这桌已更新'}, {status:400});
+    const match = catalog.history.find(item => item.id === command.id);
+    match.suspended = command.op === 'suspend';
+    match.version++;
+    catalog.active = match.suspended ? null : match;
+    return Response.json({ok:true});
+  };
+  const context = createContext({document, window, location: {hash:'#library'}, fetch, setInterval() {}});
+  runInContext(script, context);
+  await setImmediate();
+  const list = () => nodes.get('unfinished').children;
+  const button = row => row.lastElementChild.children.find(item => item.type === 'button');
+  const replay = row => row.lastElementChild.firstElementChild.href;
+  const click = async row => {
+    button(row).dispatchEvent(new Event('click'));
+    await setImmediate();
+  };
+  assert.equal(list().length, 4);
+  assert.equal(button(list()[0]).textContent, '搁置本局');
+  assert.equal(button(list()[1]), undefined);
+  assert.match(list()[1].firstElementChild.lastElementChild.textContent, /请先搁置/);
+  assert.equal(replay(list()[3]), '/plugins/games/table?replay=offline');
+  assert.match(list()[3].firstElementChild.lastElementChild.textContent, /启用/);
+  assert.equal(button(list()[3]), undefined);
+  assert.equal(button(nodes.get('matches').children[3]), undefined, 'settled tables are replay-only');
+  await click(list()[0]);
+  assert.deepEqual(commands[0], {op:'suspend', id:'live', version:4});
+  const filter = nodes.get('history-filter');
+  filter.value = '已搁置';
+  filter.dispatchEvent(new Event('input'));
+  assert.equal(nodes.get('matches').children.length, 4);
+  assert.equal(button(list()[0]).textContent, '恢复对局');
+  assert.match(button(list()[0])['aria-label'], /第 3 回合/);
+  await click(list()[0]);
+  assert.equal(window.top.location.href, '/#plugin:games');
+  assert.equal(nodes.get('match-status').textContent, '这桌已更新');
+  rejectResume = false;
+  await click(nodes.get('matches').children.at(-1));
+  assert.deepEqual(commands.at(-1), {op:'resume', id:'old', version:9});
+  assert.equal(window.top.location.href, '/#plugin:games%2Fstory');
+  assert.equal(replay(list()[0]), '/plugins/games/table?replay=old');
+  assert.equal(button(list()[0]).textContent, '搁置本局');
+  catalog.games = [];
+  await runInContext('refresh()', context);
+  assert.equal(button(list()[0]).textContent, '搁置本局', 'an unloaded game can still be put aside');
+});
 
 test('the lobby preserves table-only selection across capability changes and saves each preference separately', async () => {
   const [html, script] = await Promise.all(['lobby.html', 'lobby.js'].map(file =>

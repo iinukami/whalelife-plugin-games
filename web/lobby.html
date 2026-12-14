@@ -23,16 +23,21 @@
       <button id="retry" type="button">重试</button>
     </div>
     <p id="loading" role="status">正在读取游戏大厅…</p>
+    <p id="match-status" class="setting-status" role="status"></p>
     <section id="library-panel" aria-label="游戏库" hidden>
       <p class="count" id="library-count"></p>
       <ul id="games" class="entries"></ul>
       <p class="empty" id="no-games" hidden>还没有启用的游戏。可以在插件管理中启用游戏子插件。</p>
       <p class="provider-hint" id="hearing-hint" hidden></p>
+      <section id="saves" aria-labelledby="saves-heading" hidden>
+        <h2 id="saves-heading">未完对局</h2>
+        <ul id="unfinished" class="entries"></ul>
+      </section>
     </section>
     <section id="history-panel" aria-label="历史对局" hidden>
       <label class="search">
         <span>查找对局</span>
-        <input type="search" id="history-filter" placeholder="游戏名或日期" autocomplete="off">
+        <input type="search" id="history-filter" placeholder="游戏名、开局日期或对局状态" autocomplete="off">
       </label>
       <ul id="matches" class="entries"></ul>
       <p class="empty" id="no-matches" hidden></p>
