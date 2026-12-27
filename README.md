@@ -1,4 +1,4 @@
-# WhaleLife 游戏平台 0.1.15
+# WhaleLife 游戏平台 0.1.16
 
 打开 WhaleLife 的「游戏平台 设置」进入游戏大厅。大厅列出已启用的游戏，提供历史对局和局后上下文设置。点游戏旁的入口会切到对应的子插件标签，有存档时可继续对局。
 
@@ -80,7 +80,7 @@ npm test
 npm run build
 ```
 
-将 `WHALELIFE_HOST` 指向 WhaleLife 宿主源码目录后，可用 `node --test tests/host-smoke.mjs tests/retention-host.mjs` 运行隔离验收，模型由本地测试替身提供。设置 `WHALELIFE_GAME_PACKAGE=dist/games-0.1.15.wlpkg.gz` 可从构建包经宿主自身的安装器加载。旧游戏可继续使用原适配器。建立新游戏或重做既有游戏时，按接入契约验证模型请求数、所见局面和条件失效后的实际选择。[父子插件接入契约](CONTRACT.md)
+将 `WHALELIFE_HOST` 指向 WhaleLife 宿主源码目录后，可用 `node --test tests/host-smoke.mjs tests/retention-host.mjs` 运行隔离验收，模型由本地测试替身提供。设置 `WHALELIFE_GAME_PACKAGE=dist/games-0.1.16.wlpkg.gz` 可从构建包经宿主自身的安装器加载。旧游戏可继续使用原适配器。建立新游戏或重做既有游戏时，按接入契约验证模型请求数、所见局面和条件失效后的实际选择。[父子插件接入契约](CONTRACT.md)
 
 验收局后回执时，将 `WHALELIFE_EXPECT_CONTEXT_RECEIPTS` 设为目标宿主的预期能力。支持静默回执时设为 `true`，验证旧宿主的本地保留时设为 `false`。
 
