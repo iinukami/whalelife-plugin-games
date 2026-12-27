@@ -106,6 +106,8 @@ const actions = [
 
 总结与完整写入都使用截至 `settlementSeq` 的记录，包括重试或分段续写时。局后发言随原桌留存在本地复盘里。鲸鲸在原会话调用 `games_replay({})` 可列出对局，传 `{id, round}` 可查看指定回合的盘面快照、实际行动及事件。只传 `id` 默认读当前回合，已结算时读终盘所在回合，其中可包含标有 `postgame` 的局后桌聊。
 
+不限轮对局用 `view.rounds: null` 表示。复盘可查询第 1 回合到存档中 `view.round` 所指的当前或终盘回合，不能查询尚未进行的回合。
+
 ## 游戏页面与规则适配器
 
 每款游戏在自己的宿主标签下注册可用页面，路径如 `/plugins/games/whale-bay/table`。注册游戏后，可调用 `games.getTablePage(id)` 取得该游戏专用的桌面 HTML。进入标签时读取当前会话的对局。只有玩家明确点「开一桌」才创建新局。旧版 `/plugins/games/table` 直达链接继续可用。

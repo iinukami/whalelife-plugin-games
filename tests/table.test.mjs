@@ -13,7 +13,7 @@ import { GameAccess } from '../src/access.mjs';
 import { Tables } from '../src/table.mjs';
 import { createWhale } from '../src/whale.mjs';
 import { fullContextText } from '../src/context.mjs';
-import { transcribe } from '../src/plugin.mjs';
+import { replayRound, transcribe } from '../src/plugin.mjs';
 import { adapter, fixtureInfo } from './fixtures/table-adapter.mjs';
 
 async function fixture(t, writeFullContext) {
@@ -43,6 +43,29 @@ async function fixture(t, writeFullContext) {
   const settle = async () => { while (tables.jobs.has(id)) await tables.jobs.get(id); };
   return { archive, tables, replies, id, read, settle, setFail: v => { fail = v; } };
 }
+
+test('unlimited replay uses the saved round as its upper bound and keeps each round separate', () => {
+  const match = {
+    id: 'survival', title: '生存赛', startedAt: '2026-12-26T12:00:00Z',
+    view: { round: 2, rounds: null },
+    moves: [{ round: 1, action: '走一步' }, { round: 2, action: '收桌' }],
+    events: [{ round: 1, text: '去市场' }, { round: 2, phase: 'postgame', text: '下次见' }],
+  };
+  const current = replayRound(match);
+  assert.equal(current.round, 2);
+  assert.deepEqual(current.moves, [match.moves[1]]);
+  assert.deepEqual(current.events, [match.events[1]]);
+  const first = replayRound(match, 1);
+  assert.equal(first.round, 1);
+  assert.deepEqual(first.moves, [match.moves[0]]);
+  assert.deepEqual(first.events, [match.events[0]]);
+  for (const round of [0, -1, 1.5, '1', 3]) assert.throws(() => replayRound(match, round), /回合无效/);
+
+  const limited = { ...match, view: { round: 2, rounds: 18 } };
+  assert.deepEqual(replayRound(limited), current);
+  assert.deepEqual(replayRound(limited, 1), first);
+  assert.throws(() => replayRound(limited, 19), /回合无效/);
+});
 
 test('payload stays separate from the exact action ID, survives replay and occurs once in full context', async t => {
   const { tables, archive } = await fixture(t);

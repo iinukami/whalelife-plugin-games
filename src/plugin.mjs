@@ -70,6 +70,15 @@ export async function transcribe(binding, req, sessionId, signal) {
   }
 }
 
+export function replayRound(match, requestedRound) {
+  const round = requestedRound ?? match.view.round;
+  const maxRound = match.view.rounds ?? match.view.round;
+  if (!Number.isInteger(round) || round < 1 || round > maxRound) throw Error('回合无效');
+  return { id: match.id, title: match.title, startedAt: match.startedAt, round,
+    moves: match.moves.filter(move => move.round === round),
+    events: match.events.filter(event => event.round === round) };
+}
+
 export async function apply(ctx) {
   const archive = new Archive(fileURLToPath(new URL('../data/', import.meta.url)));
   await archive.open();
@@ -172,11 +181,7 @@ export async function apply(ctx) {
         const history = archive.history(session.id);
         if (!args?.id) return { content: { matches: history }, receipt: null };
         const match = await archive.read(session.id, args.id);
-        const round = args.round ?? match.view.round;
-        if (!Number.isInteger(round) || round < 1 || round > match.view.rounds) throw Error('回合无效');
-        return { content: { id: match.id, title: match.title, startedAt: match.startedAt, round,
-          moves: match.moves.filter(move => move.round === round),
-          events: match.events.filter(event => event.round === round) }, receipt: null };
+        return { content: replayRound(match, args.round), receipt: null };
       } catch (error) { return { content: { error: error.message }, receipt: null }; }
     },
   });
